@@ -79,6 +79,10 @@ class Command(BaseCommand):
             else:
                 updated_count += 1
 
+        from django.core.management import call_command
+        self.stdout.write("Configuring modifier groups...")
+        call_command("seed_modifiers")
+
         self.stdout.write(
             self.style.SUCCESS(
                 f"Successfully seeded {len(cat_map)} categories and {created_count + updated_count} items ({created_count} created, {updated_count} updated)!"

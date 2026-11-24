@@ -1,13 +1,18 @@
 from django.db import models
+from django.utils.text import slugify
 
 
 class Category(models.Model):
-    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
-    slug = models.SlugField(max_length=128, unique=True)
+    """
+    Menu categories (e.g. Sandwiches, Burgers, Chicken, Fish, Beverages).
+    """
+    slug = models.SlugField(max_length=128, unique=True, db_index=True)
     name = models.CharField(max_length=128)
-    icon = models.CharField(max_length=255, blank=True)
+    icon = models.CharField(max_length=255, blank=True, help_text="Lucide or icon key")
+    description = models.TextField(blank=True)
     sort_order = models.IntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
 
     class Meta:
         verbose_name_plural = "Categories"
@@ -22,47 +27,101 @@ class Category(models.Model):
 
 
 class Product(models.Model):
-    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+    """
+    Menu food and beverage products with support for 86-list out-of-stock toggling.
+    """
     category = models.ForeignKey(Category, related_name="products", on_delete=models.CASCADE)
-    name = models.CharField(max_length=255)
-    sub_category = models.CharField(max_length=128, blank=True)
-    details = models.CharField(max_length=255, blank=True)
-    price_str = models.CharField(max_length=32, blank=True)
-    price_cents = models.PositiveIntegerField(default=0, help_text="Amount in integer cents (e.g. 999 = $9.99)")
-    img = models.CharField(max_length=255, blank=True)
-    is_in_stock = models.BooleanField(default=True)
-    track_stock = models.BooleanField(default=False)
-    stock_count = models.IntegerField(default=0)
+    name = models.CharField(max_length=255, db_index=True)
+    slug = models.SlugField(max_length=255, unique=True, blank=True, null=True, db_index=True)
+    sub_category = models.CharField(max_length=128, blank=True, help_text="e.g. Signature Hoagies, Crispy Wings")
+    details = models.TextField(blank=True, help_text="Ingredients and culinary description")
+    price_cents = models.PositiveIntegerField(default=0, help_text="Base price in cents (e.g. 1199 = $11.99)")
+    price_str = models.CharField(max_length=32, blank=True, help_text="Display string, e.g. $11.99")
+    img = models.CharField(max_length=255, blank=True, help_text="Image path or URL")
+    is_in_stock = models.BooleanField(default=True, db_index=True, help_text="The 86-list toggle (unchecked = Sold Out)")
+    is_popular = models.BooleanField(default=False)
+    is_halal_certified = models.BooleanField(default=True, help_text="100% Beef & Turkey - No Pork")
+    sort_order = models.IntegerField(default=0)
+    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["id"]
+        ordering = ["sort_order", "id"]
 
     def __str__(self):
-        return f"{self.name} (${self.price_cents / 100:.2f})"
+        stock_status = "" if self.is_in_stock else " [86'D / SOLD OUT]"
+        return f"{self.name} (${self.numeric_price:.2f}){stock_status}"
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base_slug = slugify(self.name)
+            slug = base_slug
+            counter = 1
+            while Product.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+                slug = f"{base_slug}-{counter}"
+                counter += 1
+            self.slug = slug
+        if not self.price_str:
+            self.price_str = f"${self.price_cents / 100:.2f}"
+        super().save(*args, **kwargs)
 
     @property
     def numeric_price(self):
-        return self.price_cents / 100.0
+        return round(self.price_cents / 100.0, 2)
 
 
 class ModifierGroup(models.Model):
-    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+    """
+    Food customization group (e.g. Choice of Bread, Peppers, Extra Meats & Cheeses).
+    """
+    SELECTION_TYPE_CHOICES = (
+        ("SINGLE", "Single Selection (Radio buttons - e.g. Bread)"),
+        ("MULTI", "Multiple Selection (Checkboxes - e.g. Peppers, Extras)"),
+    )
+
+    name = models.CharField(max_length=128, help_text="Customer facing label, e.g. 'Choice of Bread / Roll'")
+    internal_name = models.CharField(max_length=128, blank=True, help_text="Staff reference, e.g. 'BREAD_SANDWICHES'")
+    selection_type = models.CharField(max_length=16, choices=SELECTION_TYPE_CHOICES, default="SINGLE")
+    is_required = models.BooleanField(default=False)
+    min_required = models.PositiveSmallIntegerField(default=0, help_text="Minimum choices required")
+    max_allowed = models.PositiveSmallIntegerField(default=1, help_text="Maximum choices allowed")
+    sort_order = models.IntegerField(default=0)
     products = models.ManyToManyField(Product, related_name="modifier_groups", blank=True)
-    name = models.CharField(max_length=128)
-    min_required = models.PositiveSmallIntegerField(default=0)
-    max_allowed = models.PositiveSmallIntegerField(default=1)
+    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
 
     def __str__(self):
-        return self.name
+        req_str = " (Required)" if self.is_required else " (Optional)"
+        return f"{self.name} [{self.selection_type}]{req_str}"
+
+    @property
+    def options_count(self):
+        return self.options.count()
 
 
 class ModifierOption(models.Model):
-    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+    """
+    Individual modifier choice (e.g. French Hoagy Roll, Hot Giardiniera, Extra Philly Meat +$3.50).
+    """
     modifier_group = models.ForeignKey(ModifierGroup, related_name="options", on_delete=models.CASCADE)
-    name = models.CharField(max_length=128)
-    price_cents = models.PositiveIntegerField(default=0)
+    name = models.CharField(max_length=128, help_text="Option name, e.g. 'Toasted Garlic Brioche'")
+    price_cents = models.PositiveIntegerField(default=0, help_text="Additional price in cents (e.g. 75 = +$0.75)")
+    is_available = models.BooleanField(default=True, help_text="86-toggle for specific ingredient/modifier")
+    sort_order = models.IntegerField(default=0)
+    clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+
+    class Meta:
+        ordering = ["sort_order", "price_cents", "name"]
 
     def __str__(self):
-        return f"{self.name} (+${self.price_cents / 100:.2f})"
+        stock = "" if self.is_available else " [OUT OF STOCK]"
+        if self.price_cents > 0:
+            return f"{self.name} (+${self.price_adjustment:.2f}){stock}"
+        return f"{self.name}{stock}"
+
+    @property
+    def price_adjustment(self):
+        return round(self.price_cents / 100.0, 2)
