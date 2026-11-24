@@ -1,10 +1,11 @@
 """
-Django settings for Clover House Chicago (Hoagy House Chicago).
+Django settings for Hoagy House Chicago.
 """
 
 from pathlib import Path
 import os
 import sys
+from datetime import timedelta
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -26,24 +27,37 @@ ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,
 
 # Application definition
 INSTALLED_APPS = [
+    # Jazzmin must precede django.contrib.admin
+    'jazzmin',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'django.contrib.sites',
     
     # Third-party apps
     'rest_framework',
+    'rest_framework.authtoken',
+    'rest_framework_simplejwt',
     'corsheaders',
+    'allauth',
+    'allauth.account',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.google',
+    'dj_rest_auth',
+    'dj_rest_auth.registration',
     
     # Local apps
+    'authentication',
     'catalog',
     'cart',
     'orders',
     'payments',
-    'authentication',
 ]
+
+SITE_ID = 1
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',  # Must be at the very top for CORS
@@ -54,6 +68,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -61,7 +76,7 @@ ROOT_URLCONF = 'config.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -84,6 +99,9 @@ DATABASES = {
     }
 }
 
+# Custom User Model
+AUTH_USER_MODEL = 'authentication.CustomUser'
+
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
@@ -100,6 +118,7 @@ USE_TZ = True
 
 # Static & Media files
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
@@ -107,12 +126,40 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Django REST Framework Settings
 REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'rest_framework.authentication.SessionAuthentication',
+    ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.AllowAny',
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 24,
+    'COERCE_DECIMAL_TO_STRING': False,
 }
+
+# SimpleJWT Settings
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': False,
+    'AUTH_HEADER_TYPES': ('Bearer',),
+}
+
+# dj-rest-auth Settings
+REST_AUTH = {
+    'USE_JWT': True,
+    'JWT_AUTH_COOKIE': None,
+    'JWT_AUTH_REFRESH_COOKIE': None,
+    'JWT_AUTH_HTTPONLY': False,
+}
+
+# AllAuth Settings
+ACCOUNT_USER_MODEL_USERNAME_FIELD = None
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*', 'password2*']
+ACCOUNT_EMAIL_VERIFICATION = 'none'
 
 # CORS configuration
 CORS_ALLOWED_ORIGINS = [
@@ -136,3 +183,81 @@ CLOVER_IFRAME_SDK_URL = os.getenv('CLOVER_IFRAME_SDK_URL', 'https://checkout.san
 CHICAGO_RESTAURANT_TAX_RATE = float(os.getenv('CHICAGO_RESTAURANT_TAX_RATE', '0.1025'))
 LOCAL_DELIVERY_RADIUS_MILES = float(os.getenv('LOCAL_DELIVERY_RADIUS_MILES', '3.0'))
 LOCAL_DELIVERY_FEE = float(os.getenv('LOCAL_DELIVERY_FEE', '3.99'))
+
+# -----------------------------------------------------------------------------
+# Jazzmin Admin Theme Configuration (Hoagy House Chicago Dark Theme)
+# -----------------------------------------------------------------------------
+JAZZMIN_SETTINGS = {
+    "site_title": "Hoagy House Admin",
+    "site_header": "Hoagy House Chicago",
+    "site_brand": "HOAGY HOUSE",
+    "site_logo_classes": "img-circle",
+    "welcome_sign": "Welcome to Hoagy House Kitchen & Management Console",
+    "copyright": "Hoagy House Chicago",
+    "search_model": ["catalog.Product", "orders.ApplicationOrder", "authentication.CustomUser"],
+    "user_avatar": None,
+
+    # Top Menu Links
+    "topmenu_links": [
+        {"name": "Home", "url": "admin:index", "permissions": ["auth.view_user"]},
+        {"name": "Live Kitchen Orders", "url": "admin:orders_applicationorder_changelist"},
+        {"name": "Menu Catalog", "url": "admin:catalog_product_changelist"},
+    ],
+
+    # Navigation bar styling
+    "show_sidebar": True,
+    "navigation_expanded": True,
+    "hide_apps": [],
+    "hide_models": [],
+
+    # Custom Icons
+    "icons": {
+        "auth": "fas fa-users-cog",
+        "authentication.CustomUser": "fas fa-user",
+        "authentication.SavedAddress": "fas fa-map-marker-alt",
+        "catalog.Category": "fas fa-layer-group",
+        "catalog.Product": "fas fa-hamburger",
+        "catalog.ModifierGroup": "fas fa-list-ul",
+        "catalog.ModifierOption": "fas fa-pepper-hot",
+        "cart.Cart": "fas fa-shopping-cart",
+        "orders.ApplicationOrder": "fas fa-receipt",
+        "orders.ApplicationOrderItem": "fas fa-utensils",
+        "payments.PaymentRecord": "fas fa-credit-card",
+    },
+
+    "default_icon_parents": "fas fa-chevron-circle-right",
+    "default_icon_children": "fas fa-circle",
+    "changeform_format": "horizontal_tabs",
+}
+
+JAZZMIN_UI_TWEAKS = {
+    "navbar_small_text": False,
+    "footer_small_text": False,
+    "body_small_text": False,
+    "brand_small_text": False,
+    "brand_colour": "navbar-dark",
+    "accent": "accent-warning",
+    "navbar": "navbar-dark navbar-navy",
+    "no_navbar_border": False,
+    "navbar_fixed": True,
+    "layout_boxed": False,
+    "footer_fixed": False,
+    "sidebar_fixed": True,
+    "sidebar": "sidebar-dark-warning",
+    "sidebar_nav_small_text": False,
+    "sidebar_disable_expand": False,
+    "sidebar_nav_child_indent": True,
+    "sidebar_nav_compact_style": False,
+    "sidebar_nav_legacy_style": False,
+    "sidebar_nav_flat_style": True,
+    "theme": "darkly",
+    "dark_mode_theme": "darkly",
+    "button_classes": {
+        "primary": "btn-warning",
+        "secondary": "btn-secondary",
+        "info": "btn-info",
+        "warning": "btn-warning",
+        "danger": "btn-danger",
+        "success": "btn-success"
+    }
+}

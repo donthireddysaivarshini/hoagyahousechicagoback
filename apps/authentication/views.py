@@ -2,22 +2,22 @@ import os
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from django.contrib.auth import login, logout
-from django.contrib.auth.models import User
-from authentication.models import CustomerProfile
+from django.contrib.auth import login, logout, get_user_model
+
+User = get_user_model()
 
 
 class GoogleAuthView(APIView):
     """
     Verifies Google Identity Services ID token, authenticates customer,
-    and establishes secure session.
+    and establishes secure session / returns user details.
     """
     def post(self, request):
         id_token_str = request.data.get("id_token")
         if not id_token_str:
             return Response({"error": "Missing Google ID token."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # In local development/mock testing or production Google token verification
+        # Google token verification
         google_client_id = os.getenv("GOOGLE_CLIENT_ID")
         try:
             from google.oauth2 import id_token
@@ -28,11 +28,9 @@ class GoogleAuthView(APIView):
             )
             email = id_info.get("email")
             google_sub = id_info.get("sub")
-            first_name = id_info.get("given_name", "")
-            last_name = id_info.get("family_name", "")
+            full_name = id_info.get("name", "")
             avatar_url = id_info.get("picture", "")
         except Exception as e:
-            # If Google token verification fails or client_id is not yet registered
             return Response(
                 {"error": f"Invalid Google authentication token: {str(e)}"},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -41,22 +39,29 @@ class GoogleAuthView(APIView):
         if not email:
             return Response({"error": "Google account did not return a verified email."}, status=status.HTTP_400_BAD_REQUEST)
 
+        email = email.lower().strip()
         user, created = User.objects.get_or_create(
-            username=email,
+            email=email,
             defaults={
-                "email": email,
-                "first_name": first_name,
-                "last_name": last_name,
-            },
-        )
-
-        profile, _ = CustomerProfile.objects.get_or_create(
-            user=user,
-            defaults={
+                "full_name": full_name,
                 "google_sub": google_sub,
                 "avatar_url": avatar_url,
             },
         )
+
+        if not created:
+            updated = False
+            if google_sub and not user.google_sub:
+                user.google_sub = google_sub
+                updated = True
+            if avatar_url and not user.avatar_url:
+                user.avatar_url = avatar_url
+                updated = True
+            if full_name and not user.full_name:
+                user.full_name = full_name
+                updated = True
+            if updated:
+                user.save()
 
         login(request, user)
 
@@ -65,8 +70,9 @@ class GoogleAuthView(APIView):
             "user": {
                 "id": user.id,
                 "email": user.email,
-                "name": user.get_full_name() or user.username,
-                "avatar": profile.avatar_url,
+                "name": user.full_name or user.email,
+                "avatar": user.avatar_url,
+                "phone": user.phone_number,
             },
         }, status=status.HTTP_200_OK)
 
@@ -76,15 +82,15 @@ class CurrentUserView(APIView):
         if not request.user.is_authenticated:
             return Response({"authenticated": False})
 
-        profile = getattr(request.user, "profile", None)
         return Response({
             "authenticated": True,
             "user": {
                 "id": request.user.id,
                 "email": request.user.email,
-                "name": request.user.get_full_name() or request.user.username,
-                "avatar": profile.avatar_url if profile else "",
-                "phone": profile.phone_number if profile else "",
+                "name": request.user.full_name or request.user.email,
+                "avatar": getattr(request.user, "avatar_url", ""),
+                "phone": getattr(request.user, "phone_number", ""),
+                "is_staff": request.user.is_staff,
             },
         })
 

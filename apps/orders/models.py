@@ -1,5 +1,5 @@
 from django.db import models
-from django.contrib.auth.models import User
+from django.conf import settings
 from catalog.models import Product
 
 
@@ -24,7 +24,7 @@ class ApplicationOrder(models.Model):
         ("DELIVERY", "Local Delivery (within 3 miles)"),
     )
 
-    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="orders")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="orders")
     customer_name = models.CharField(max_length=128)
     customer_email = models.EmailField()
     customer_phone = models.CharField(max_length=32)
