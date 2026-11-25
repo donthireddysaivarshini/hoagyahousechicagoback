@@ -29,7 +29,9 @@ class ProcessChargeView(APIView):
     """
     Executes payment charge using CloverPaymentAdapter with tokenized card.
     Guarantees strict idempotency to prevent accidental customer double-billing.
+    Protected with rate throttling to prevent card-testing attacks.
     """
+    throttle_scope = "payment"
     def post(self, request):
         token = request.data.get("source") or request.data.get("token")
         amount_cents = request.data.get("amount_cents")
