@@ -1,7 +1,10 @@
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from rest_framework.test import APIClient
+from rest_framework import status
 from authentication.models import SavedAddress
+from orders.models import ApplicationOrder
 
 User = get_user_model()
 
@@ -100,3 +103,147 @@ class SavedAddressModelTests(TestCase):
             SavedAddress.objects.create(
                 user=self.user, label="Addr 4", street_address="7400 S Yates Blvd"
             )
+
+
+class AuthenticationAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def test_google_auth_success_and_jwt_issuance(self):
+        # Using mock token hook
+        response = self.client.post("/api/auth/google/", {
+            "id_token": "mock_token_elena@gmail.com"
+        }, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["success"])
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+        self.assertEqual(response.data["user"]["email"], "elena@gmail.com")
+
+        # Verify user was created in DB
+        user = User.objects.get(email="elena@gmail.com")
+        self.assertEqual(user.google_sub, "sub_elena@gmail.com")
+
+    def test_google_auth_reconciles_guest_orders(self):
+        # Create a historical guest order before user creates account
+        guest_order = ApplicationOrder.objects.create(
+            customer_name="Elena Guest",
+            customer_email="elena@gmail.com",
+            customer_phone="7735550100",
+            total_cents=2500,
+            status="CONFIRMED"
+        )
+        self.assertIsNone(guest_order.user)
+
+        # User logs in with Google for the first time
+        response = self.client.post("/api/auth/google/", {
+            "id_token": "mock_token_elena@gmail.com"
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        # Guest order should now be linked to the newly created user
+        guest_order.refresh_from_db()
+        user = User.objects.get(email="elena@gmail.com")
+        self.assertEqual(guest_order.user, user)
+
+    def test_google_auth_missing_token_returns_400(self):
+        response = self.client.post("/api/auth/google/", {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_current_user_unauthenticated(self):
+        response = self.client.get("/api/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["authenticated"])
+
+    def test_current_user_authenticated(self):
+        user = User.objects.create_user(
+            email="sam@example.com",
+            full_name="Sam Jackson",
+            phone_number="7735551234"
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.get("/api/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["authenticated"])
+        self.assertEqual(response.data["user"]["email"], "sam@example.com")
+        self.assertEqual(response.data["user"]["full_name"], "Sam Jackson")
+
+    def test_update_profile(self):
+        user = User.objects.create_user(
+            email="update_me@example.com",
+            full_name="Old Name"
+        )
+        self.client.force_authenticate(user=user)
+
+        response = self.client.patch("/api/auth/me/", {
+            "full_name": "New Name",
+            "phone_number": "7735559999"
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        user.refresh_from_db()
+        self.assertEqual(user.full_name, "New Name")
+        self.assertEqual(user.phone_number, "7735559999")
+
+
+class SavedAddressAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            email="addressuser@example.com",
+            password="Password123!"
+        )
+        self.client.force_authenticate(user=self.user)
+
+    def test_create_and_list_saved_addresses(self):
+        create_res = self.client.post("/api/auth/addresses/", {
+            "label": "Home",
+            "street_address": "7116 S Yates Blvd",
+            "city": "Chicago",
+            "state": "IL",
+            "postal_code": "60649"
+        }, format="json")
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(create_res.data["is_default"])
+
+        list_res = self.client.get("/api/auth/addresses/")
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_res.data), 1)
+
+    def test_max_three_addresses_enforced_in_api(self):
+        # Create 3 addresses
+        for i in range(3):
+            res = self.client.post("/api/auth/addresses/", {
+                "label": f"Addr {i+1}",
+                "street_address": f"{7100 + i * 10} S Yates Blvd",
+                "city": "Chicago",
+                "state": "IL",
+                "postal_code": "60649"
+            }, format="json")
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        # 4th address must return HTTP 400
+        res4 = self.client.post("/api/auth/addresses/", {
+            "label": "Addr 4",
+            "street_address": "7500 S Yates Blvd",
+            "city": "Chicago",
+            "state": "IL",
+            "postal_code": "60649"
+        }, format="json")
+        self.assertEqual(res4.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("maximum of 3", str(res4.data))
+
+    def test_delete_default_address_reassigns_default(self):
+        addr1 = SavedAddress.objects.create(
+            user=self.user, label="Home", street_address="7116 S Yates Blvd", is_default=True
+        )
+        addr2 = SavedAddress.objects.create(
+            user=self.user, label="Work", street_address="5801 S Ellis Ave", is_default=False
+        )
+
+        del_res = self.client.delete(f"/api/auth/addresses/{addr1.id}/")
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+
+        addr2.refresh_from_db()
+        self.assertTrue(addr2.is_default)

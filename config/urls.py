@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import path, include
 from rest_framework.response import Response
 from rest_framework.decorators import api_view
+from authentication.views import SavedAddressListCreateView, SavedAddressDetailView
 
 
 @api_view(["GET"])
@@ -34,4 +35,10 @@ urlpatterns = [
     
     path("api/auth/", include("authentication.urls")),
     path("api/v1/auth/", include("authentication.urls")),
+
+    # Direct address endpoints for convenience
+    path("api/addresses/", SavedAddressListCreateView.as_view(), name="direct-address-list"),
+    path("api/addresses/<int:pk>/", SavedAddressDetailView.as_view(), name="direct-address-detail"),
+    path("api/v1/addresses/", SavedAddressListCreateView.as_view(), name="direct-address-list-v1"),
+    path("api/v1/addresses/<int:pk>/", SavedAddressDetailView.as_view(), name="direct-address-detail-v1"),
 ]
