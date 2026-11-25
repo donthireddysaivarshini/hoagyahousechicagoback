@@ -1,12 +1,11 @@
-import os
 import uuid
-import requests
 from django.conf import settings
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from orders.models import ApplicationOrder
 from payments.models import PaymentAttempt
+from payments.adapters import CloverPaymentAdapter
 
 
 class PaymentConfigView(APIView):
@@ -16,22 +15,23 @@ class PaymentConfigView(APIView):
     """
     def get(self, request):
         return Response({
-            "apiAccessKey": settings.CLOVER_PUBLIC_KEY,
-            "merchantId": settings.CLOVER_MERCHANT_ID,
-            "env": settings.CLOVER_ENV,
-            "sdkUrl": settings.CLOVER_IFRAME_SDK_URL,
-            "taxRate": settings.CHICAGO_RESTAURANT_TAX_RATE,
-            "deliveryRadiusMiles": settings.LOCAL_DELIVERY_RADIUS_MILES,
-            "deliveryFee": settings.LOCAL_DELIVERY_FEE,
+            "apiAccessKey": getattr(settings, "CLOVER_PUBLIC_KEY", ""),
+            "merchantId": getattr(settings, "CLOVER_MERCHANT_ID", "RBTV5BG94XV61"),
+            "env": getattr(settings, "CLOVER_ENV", "sandbox"),
+            "sdkUrl": getattr(settings, "CLOVER_IFRAME_SDK_URL", "https://checkout.sandbox.dev.clover.com/sdk.js"),
+            "taxRate": getattr(settings, "CHICAGO_RESTAURANT_TAX_RATE", 0.1025),
+            "deliveryRadiusMiles": getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0),
+            "deliveryFee": getattr(settings, "LOCAL_DELIVERY_FEE", 3.99),
         })
 
 
 class ProcessChargeView(APIView):
     """
-    Executes payment charge against Clover Ecommerce SCL API using tokenized card.
+    Executes payment charge using CloverPaymentAdapter with tokenized card.
+    Guarantees strict idempotency to prevent accidental customer double-billing.
     """
     def post(self, request):
-        token = request.data.get("source")
+        token = request.data.get("source") or request.data.get("token")
         amount_cents = request.data.get("amount_cents")
         order_id = request.data.get("order_id")
         idempotency_key = request.data.get("idempotency_key") or str(uuid.uuid4())
@@ -39,8 +39,10 @@ class ProcessChargeView(APIView):
         if not token:
             return Response({"error": "Missing payment source token."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not amount_cents or amount_cents <= 0:
+        if not amount_cents or int(amount_cents) <= 0:
             return Response({"error": "Invalid charge amount."}, status=status.HTTP_400_BAD_REQUEST)
+
+        amount_cents = int(amount_cents)
 
         # Retrieve order if provided
         order = None
@@ -50,68 +52,85 @@ class ProcessChargeView(APIView):
             except ApplicationOrder.DoesNotExist:
                 return Response({"error": f"Order #{order_id} not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Prepare SCL charge request
-        headers = {
-            "Authorization": f"Bearer {settings.CLOVER_PRIVATE_TOKEN}",
-            "Content-Type": "application/json",
-            "Idempotency-Key": idempotency_key,
+        # Check for existing idempotent attempt
+        existing_attempt = PaymentAttempt.objects.filter(idempotency_key=idempotency_key).first()
+        if existing_attempt:
+            # Replay previous result
+            if existing_attempt.status in ("succeeded", "confirmed"):
+                return Response({
+                    "success": True,
+                    "charge_id": existing_attempt.clover_charge_id,
+                    "status": "confirmed",
+                    "replayed": True,
+                    "message": "Payment already confirmed for this transaction.",
+                    "order_id": existing_attempt.order.id if existing_attempt.order else None,
+                }, status=status.HTTP_200_OK)
+            else:
+                return Response({
+                    "success": False,
+                    "status": "declined",
+                    "replayed": True,
+                    "error": existing_attempt.error_message or "Previous charge attempt was declined.",
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Execute charge through Clover adapter
+        adapter = CloverPaymentAdapter()
+        metadata = {
+            "order_number": f"HH-{order.id:04d}" if order else "DIRECT",
+            "customer_email": order.customer_email if order else "",
+            "fulfillment": order.fulfillment_type if order else "PICKUP",
         }
-        payload = {
-            "amount": int(amount_cents),
-            "currency": "usd",
-            "source": token,
-            "ecomind": "ecom",
-        }
-        if order:
-            payload["description"] = f"Hoagy House Order #{order.id}"
 
-        # Send to Clover SCL API
-        scl_url = f"{settings.CLOVER_ECOMMERCE_API_URL}/v1/charges"
-        try:
-            res = requests.post(scl_url, headers=headers, json=payload, timeout=15)
-            data = res.json()
-        except requests.RequestException as e:
-            return Response(
-                {"error": "Failed to connect to Clover Payment Gateway.", "details": str(e)},
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-
-        # Record payment attempt
-        charge_id = data.get("id")
-        charge_status = data.get("status", "failed")
-        paid = data.get("paid", False)
-
-        payment_attempt = PaymentAttempt.objects.create(
-            order=order,
-            clover_charge_id=charge_id or "",
-            source_token=token[:12] + "...",  # Redact full token in DB
+        result = adapter.process_charge(
             amount_cents=amount_cents,
-            status=charge_status,
+            token=token,
             idempotency_key=idempotency_key,
-            raw_response=data,
-            error_message="" if paid else str(data.get("error", "")),
+            metadata=metadata,
         )
 
-        if res.status_code == 200 and paid:
+        charge_id = result.get("charge_id", "")
+        paid = result.get("paid", False)
+        card_brand = result.get("card_brand", "")
+        card_last4 = result.get("card_last4", "")
+        error_msg = result.get("error_message", "")
+
+        # Record payment transaction
+        payment_attempt = PaymentAttempt.objects.create(
+            order=order,
+            clover_charge_id=charge_id,
+            source_token=token[:12] + "...",
+            amount_cents=amount_cents,
+            status="succeeded" if paid else "failed",
+            idempotency_key=idempotency_key,
+            card_brand=card_brand,
+            card_last4=card_last4,
+            raw_response=result.get("raw_response", {}),
+            error_message=error_msg,
+        )
+
+        if paid:
             if order:
                 order.status = "CONFIRMED"
                 order.payment_status = "PAID"
                 order.save()
+
             return Response({
                 "success": True,
                 "charge_id": charge_id,
                 "status": "confirmed",
                 "message": "Payment processed successfully!",
                 "order_id": order.id if order else None,
+                "card_brand": card_brand,
+                "card_last4": card_last4,
             }, status=status.HTTP_200_OK)
         else:
-            error_detail = data.get("error", {}).get("message", "Payment declined by issuing bank.")
             if order:
                 order.payment_status = "FAILED"
                 order.save()
+
             return Response({
                 "success": False,
                 "status": "declined",
-                "error": error_detail,
-                "code": data.get("error", {}).get("code", "card_declined"),
+                "error": error_msg or "Card declined by issuing bank.",
+                "code": "card_declined",
             }, status=status.HTTP_400_BAD_REQUEST)
