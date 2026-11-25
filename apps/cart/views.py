@@ -1,144 +1,186 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from django.conf import settings
-from catalog.models import Product, ModifierOption
+from cart.models import Coupon
+from cart.services.pricing import PricingEngine
 from orders.models import ApplicationOrder, ApplicationOrderItem
-
-
-class CartCalculationHelper:
-    @staticmethod
-    def calculate_cart(items_data, fulfillment_type="PICKUP"):
-        subtotal_cents = 0
-        validated_items = []
-
-        for item in items_data:
-            product_id = item.get("product_id") or item.get("id")
-            quantity = int(item.get("quantity", 1))
-            if quantity <= 0:
-                continue
-
-            try:
-                product = Product.objects.get(id=product_id)
-            except Product.DoesNotExist:
-                continue
-
-            modifier_ids = item.get("modifier_ids", [])
-            modifiers = list(ModifierOption.objects.filter(id__in=modifier_ids))
-            mod_cost_cents = sum(m.price_cents for m in modifiers)
-
-            unit_price_cents = product.price_cents + mod_cost_cents
-            line_total_cents = unit_price_cents * quantity
-            subtotal_cents += line_total_cents
-
-            validated_items.append({
-                "product": product,
-                "quantity": quantity,
-                "unit_price_cents": unit_price_cents,
-                "line_total_cents": line_total_cents,
-                "modifiers": modifiers,
-            })
-
-        tax_cents = int(round(subtotal_cents * settings.CHICAGO_RESTAURANT_TAX_RATE))
-        delivery_fee_cents = int(round(settings.LOCAL_DELIVERY_FEE * 100)) if fulfillment_type == "DELIVERY" else 0
-        total_cents = subtotal_cents + tax_cents + delivery_fee_cents
-
-        return {
-            "subtotal_cents": subtotal_cents,
-            "tax_cents": tax_cents,
-            "delivery_fee_cents": delivery_fee_cents,
-            "total_cents": total_cents,
-            "subtotal": subtotal_cents / 100.0,
-            "tax": tax_cents / 100.0,
-            "delivery_fee": delivery_fee_cents / 100.0,
-            "total": total_cents / 100.0,
-            "validated_items": validated_items,
-        }
 
 
 class CartCalculateView(APIView):
     """
-    Recalculates cart totals, subtotal, 10.25% Chicago tax, and delivery fees on server.
+    Recalculates cart totals, food modifiers, promotional coupons,
+    Chicago municipal 10.25% meal tax, and 3.0-mile delivery boundary.
+    Accepts both camelCase and snake_case payload structures.
     """
-    def post(self, request):
-        items_data = request.data.get("items", [])
-        fulfillment_type = request.data.get("fulfillment_type", "PICKUP")
+    permission_classes = [AllowAny]
 
-        calc = CartCalculationHelper.calculate_cart(items_data, fulfillment_type)
-        return Response({
-            "subtotal": calc["subtotal"],
-            "tax": calc["tax"],
-            "delivery_fee": calc["delivery_fee"],
-            "total": calc["total"],
-            "subtotal_cents": calc["subtotal_cents"],
-            "tax_cents": calc["tax_cents"],
-            "delivery_fee_cents": calc["delivery_fee_cents"],
-            "total_cents": calc["total_cents"],
-            "tax_rate_percentage": settings.CHICAGO_RESTAURANT_TAX_RATE * 100,
-        })
+    def post(self, request):
+        data = request.data
+        items_data = data.get("items", [])
+        fulfillment_type = data.get("fulfillmentType") or data.get("fulfillment_type") or "PICKUP"
+        delivery_address = data.get("deliveryAddress") or data.get("delivery_address")
+        coupon_code = data.get("couponCode") or data.get("coupon_code")
+        tip_amount = data.get("tipAmount") or data.get("tip_amount") or 0.0
+
+        calc = PricingEngine.calculate(
+            items_data=items_data,
+            fulfillment_type=fulfillment_type,
+            delivery_address=delivery_address,
+            coupon_code=coupon_code,
+            tip_amount=tip_amount,
+        )
+
+        # If delivery address exceeds 3 miles, reject with OUT_OF_DELIVERY_ZONE error
+        if calc["fulfillmentType"] == "DELIVERY" and not calc["deliveryEligible"]:
+            return Response(
+                {
+                    "valid": False,
+                    "errorCode": "OUT_OF_DELIVERY_ZONE",
+                    "message": calc["deliveryMessage"],
+                    "calculatedDistanceMiles": calc["deliveryDistanceMiles"],
+                    "maxAllowedMiles": calc["maxAllowedMiles"],
+                    "suggestedAction": "SWITCH_TO_PICKUP",
+                    "breakdown": calc,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(calc, status=status.HTTP_200_OK)
+
+
+class ValidateCouponView(APIView):
+    """
+    Validates a promo coupon code against an optional order subtotal.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        code = str(request.data.get("code", "")).strip().upper()
+        if not code:
+            return Response({"valid": False, "message": "Coupon code is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        subtotal_dollars = float(request.data.get("subtotal", 0.0))
+        subtotal_cents = int(round(subtotal_dollars * 100))
+
+        try:
+            coupon = Coupon.objects.get(code=code)
+            is_valid, message = coupon.validate_for_subtotal(subtotal_cents)
+            if is_valid:
+                discount_cents = coupon.calculate_discount_cents(subtotal_cents) if subtotal_cents > 0 else 0
+                return Response({
+                    "valid": True,
+                    "code": coupon.code,
+                    "discountType": coupon.discount_type,
+                    "discountValue": float(coupon.discount_value),
+                    "discountAmount": round(discount_cents / 100.0, 2),
+                    "minOrderSubtotal": round(coupon.min_order_subtotal_cents / 100.0, 2),
+                    "message": message,
+                }, status=status.HTTP_200_OK)
+            else:
+                return Response({"valid": False, "code": code, "message": message}, status=status.HTTP_400_BAD_REQUEST)
+        except Coupon.DoesNotExist:
+            return Response({"valid": False, "code": code, "message": f"Coupon code '{code}' does not exist."}, status=status.HTTP_404_NOT_FOUND)
 
 
 class CreateCheckoutOrderView(APIView):
     """
-    Validates cart, checks 3-mile delivery constraint, creates ApplicationOrder,
-    ready for Clover payment charge.
+    Validates cart, enforces 3-mile delivery constraint, creates pending ApplicationOrder,
+    and returns verified total ready for Clover payment tokenization charge.
     """
+    permission_classes = [AllowAny]
+
     def post(self, request):
-        items_data = request.data.get("items", [])
+        data = request.data
+        items_data = data.get("items", [])
         if not items_data:
             return Response({"error": "Your basket is empty."}, status=status.HTTP_400_BAD_REQUEST)
 
-        customer_name = request.data.get("customer_name", "").strip()
-        customer_email = request.data.get("customer_email", "").strip()
-        customer_phone = request.data.get("customer_phone", "").strip()
-        fulfillment_type = request.data.get("fulfillment_type", "PICKUP")
-        delivery_address = request.data.get("delivery_address", "").strip()
-        order_notes = request.data.get("order_notes", "").strip()
+        # Parse customer info (support nested customer dict or top-level fields)
+        customer = data.get("customer") or {}
+        customer_name = (customer.get("fullName") or customer.get("name") or data.get("customer_name") or "").strip()
+        customer_email = (customer.get("email") or data.get("customer_email") or "").strip()
+        customer_phone = (customer.get("phone") or data.get("customer_phone") or "").strip()
+
+        fulfillment_type = data.get("fulfillmentType") or data.get("fulfillment_type") or "PICKUP"
+        delivery_address = data.get("deliveryAddress") or data.get("delivery_address")
+        coupon_code = data.get("couponCode") or data.get("coupon_code")
+        tip_amount = data.get("tipAmount") or data.get("tip_amount") or 0.0
+        order_notes = data.get("orderNotes") or data.get("order_notes") or ""
 
         if not customer_name:
-            return Response({"error": "Please provide your name."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Please provide your full name."}, status=status.HTTP_400_BAD_REQUEST)
         if not customer_phone:
             return Response({"error": "Please provide a contact phone number."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if fulfillment_type == "DELIVERY" and not delivery_address:
-            return Response({"error": "Please provide your delivery address."}, status=status.HTTP_400_BAD_REQUEST)
+        # Calculate and validate cart
+        calc = PricingEngine.calculate(
+            items_data=items_data,
+            fulfillment_type=fulfillment_type,
+            delivery_address=delivery_address,
+            coupon_code=coupon_code,
+            tip_amount=tip_amount,
+        )
 
-        calc = CartCalculationHelper.calculate_cart(items_data, fulfillment_type)
+        if not calc["valid"]:
+            msg = calc["deliveryMessage"] or "Order items or delivery address could not be validated."
+            return Response({"error": msg, "details": calc}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Format delivery address text string for order record
+        formatted_address = ""
+        if isinstance(delivery_address, dict):
+            parts = [
+                delivery_address.get("street") or delivery_address.get("street_address") or "",
+                delivery_address.get("apt") or delivery_address.get("apartment_suite") or "",
+                delivery_address.get("city", "Chicago"),
+                delivery_address.get("state", "IL"),
+                delivery_address.get("zipCode") or delivery_address.get("postal_code") or "",
+            ]
+            formatted_address = ", ".join(p for p in parts if p)
+        elif isinstance(delivery_address, str):
+            formatted_address = delivery_address
+
+        cents = calc["cents"]
 
         order = ApplicationOrder.objects.create(
             user=request.user if request.user.is_authenticated else None,
             customer_name=customer_name,
             customer_email=customer_email,
             customer_phone=customer_phone,
-            fulfillment_type=fulfillment_type,
-            delivery_address=delivery_address,
-            subtotal_cents=calc["subtotal_cents"],
-            tax_cents=calc["tax_cents"],
-            delivery_fee_cents=calc["delivery_fee_cents"],
-            total_cents=calc["total_cents"],
+            fulfillment_type=calc["fulfillmentType"],
+            delivery_address=formatted_address,
+            delivery_distance_miles=calc["deliveryDistanceMiles"],
+            subtotal_cents=cents["subtotalCents"],
+            tax_cents=cents["taxCents"],
+            delivery_fee_cents=cents["deliveryFeeCents"],
+            discount_cents=cents["discountCents"],
+            total_cents=cents["grandTotalCents"],
             order_notes=order_notes,
             status="PENDING_PAYMENT",
             payment_status="UNPAID",
         )
 
-        for item in calc["validated_items"]:
-            mod_names = ", ".join(m.name for m in item["modifiers"])
+        # Create Order Items with snapshots
+        for item in calc["items"]:
+            mod_names = ", ".join(m["name"] for m in item["modifiers"])
             ApplicationOrderItem.objects.create(
                 order=order,
-                product=item["product"],
-                item_name=item["product"].name,
-                unit_price_cents=item["unit_price_cents"],
+                product_id=item["productId"],
+                item_name=item["name"],
+                unit_price_cents=item["unitPriceCents"],
                 quantity=item["quantity"],
                 modifiers_summary=mod_names,
-                line_total_cents=item["line_total_cents"],
+                line_total_cents=item["lineTotalCents"],
             )
 
         return Response({
-            "order_id": order.id,
-            "subtotal": calc["subtotal"],
-            "tax": calc["tax"],
-            "delivery_fee": calc["delivery_fee"],
-            "total": calc["total"],
-            "total_cents": calc["total_cents"],
-            "fulfillment_type": fulfillment_type,
+            "orderId": order.id,
+            "orderNumber": f"HH-{order.id:04d}",
+            "fulfillmentType": order.fulfillment_type,
+            "deliveryDistanceMiles": float(order.delivery_distance_miles),
+            "summary": calc["summary"],
+            "cents": cents,
+            "status": order.status,
+            "paymentStatus": order.payment_status,
         }, status=status.HTTP_201_CREATED)

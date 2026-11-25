@@ -1,45 +1,209 @@
 from django.test import TestCase
+from django.urls import reverse
 from rest_framework.test import APIClient
-from catalog.models import Category, Product
+from rest_framework import status
+from catalog.models import Category, Product, ModifierGroup, ModifierOption
+from cart.models import Coupon
+from cart.services.geo import GeoDistanceEngine, STORE_LATITUDE, STORE_LONGITUDE
+from cart.services.pricing import PricingEngine
 
 
-class CartAndTaxTests(TestCase):
+class GeoDistanceEngineTests(TestCase):
+    def test_same_location_distance_is_zero(self):
+        distance = GeoDistanceEngine.haversine_distance_miles(
+            STORE_LATITUDE, STORE_LONGITUDE, STORE_LATITUDE, STORE_LONGITUDE
+        )
+        self.assertEqual(distance, 0.0)
+
+    def test_south_shore_within_boundary(self):
+        # 7300 S Shore Dr (~0.2 miles from store)
+        lat, lon = 41.7628, -87.5684
+        distance = GeoDistanceEngine.haversine_distance_miles(lat, lon)
+        self.assertLessEqual(distance, 3.0)
+
+        is_valid, dist, msg = GeoDistanceEngine.validate_delivery_radius(
+            {"latitude": lat, "longitude": lon, "zipCode": "60649"}
+        )
+        self.assertTrue(is_valid)
+        self.assertLessEqual(dist, 3.0)
+
+    def test_hyde_park_edge_within_boundary(self):
+        # Hyde Park South (~2.3 miles away)
+        lat, lon = 41.7850, -87.5950
+        is_valid, dist, msg = GeoDistanceEngine.validate_delivery_radius(
+            {"latitude": lat, "longitude": lon, "zipCode": "60637"}
+        )
+        self.assertTrue(is_valid)
+        self.assertLessEqual(dist, 3.0)
+
+    def test_downtown_chicago_outside_boundary(self):
+        # The Loop (~8.5 miles away)
+        lat, lon = 41.8820, -87.6278
+        is_valid, dist, msg = GeoDistanceEngine.validate_delivery_radius(
+            {"latitude": lat, "longitude": lon, "zipCode": "60601"}
+        )
+        self.assertFalse(is_valid)
+        self.assertGreater(dist, 3.0)
+        self.assertIn("Hoagy House delivery is strictly limited to 3.0 miles", msg)
+
+
+class PricingEngineTests(TestCase):
     def setUp(self):
-        self.client = APIClient()
-        self.category = Category.objects.create(name="Burgers", slug="burgers")
+        self.category = Category.objects.create(name="Sandwiches", slug="sandwiches")
         self.product = Product.objects.create(
             category=self.category,
-            name="1/2 Lb Steak Burger",
-            price_str="$10.99",
-            price_cents=1099,
-            is_in_stock=True,
+            name="Hoagy Philly Steak",
+            price_cents=1000,  # $10.00 for clean math
+            is_in_stock=True
+        )
+        self.mod_group = ModifierGroup.objects.create(name="Extras", selection_type="MULTI")
+        self.mod_option = ModifierOption.objects.create(
+            modifier_group=self.mod_group,
+            name="Extra Cheese",
+            price_cents=100  # +$1.00
+        )
+        self.coupon_pct = Coupon.objects.create(
+            code="TEST10",
+            discount_type="PERCENTAGE",
+            discount_value=10.0,
+            min_order_subtotal_cents=0,
+            is_active=True
+        )
+        self.coupon_fixed = Coupon.objects.create(
+            code="SAVE5",
+            discount_type="FIXED_AMOUNT",
+            discount_value=5.0,
+            min_order_subtotal_cents=2000,  # $20.00 min
+            is_active=True
         )
 
-    def test_cart_calculation_pickup(self):
-        # 1 burger at $10.99 = 1099 cents
-        # Chicago tax @ 10.25% of 1099 = 113 cents ($1.13)
-        # Total = 1099 + 113 = 1212 cents ($12.12)
-        payload = {
-            "items": [{"product_id": self.product.id, "quantity": 1}],
-            "fulfillment_type": "PICKUP",
-        }
-        response = self.client.post("/api/v1/cart/calculate/", payload, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["subtotal_cents"], 1099)
-        self.assertEqual(response.data["tax_cents"], 113)
-        self.assertEqual(response.data["delivery_fee_cents"], 0)
-        self.assertEqual(response.data["total_cents"], 1212)
-        self.assertEqual(response.data["total"], 12.12)
+    def test_pricing_calculation_with_modifiers_and_tax(self):
+        # 1x Product ($10.00) + Extra Cheese ($1.00) = $11.00 subtotal
+        # Tax = $11.00 * 10.25% = $1.13
+        # Delivery = $0.00 for PICKUP
+        items = [{
+            "productId": self.product.id,
+            "quantity": 1,
+            "selectedModifierOptionIds": [self.mod_option.id]
+        }]
+        result = PricingEngine.calculate(items_data=items, fulfillment_type="PICKUP")
 
-    def test_cart_calculation_delivery(self):
-        # Delivery adds $3.99 (399 cents)
-        # Total = 1099 + 113 + 399 = 1611 cents ($16.11)
+        self.assertEqual(result["summary"]["subtotalCents"], 1100)
+        self.assertEqual(result["summary"]["subtotal"], 11.00)
+        self.assertEqual(result["summary"]["taxCents"], 113)  # 1100 * 0.1025 = 112.75 -> 113
+        self.assertEqual(result["summary"]["deliveryFeeCents"], 0)
+        self.assertEqual(result["summary"]["grandTotalCents"], 1213)  # 1100 + 113 = 1213 ($12.13)
+
+    def test_percentage_coupon_discount(self):
+        items = [{
+            "productId": self.product.id,
+            "quantity": 2,  # 2x $10.00 = $20.00
+            "selectedModifierOptionIds": []
+        }]
+        # 10% off $20.00 = $2.00 discount. Subtotal after discount = $18.00
+        # Tax on $18.00 = $18.00 * 10.25% = $1.85 ($1.845 rounded to 185 cents)
+        result = PricingEngine.calculate(
+            items_data=items,
+            fulfillment_type="PICKUP",
+            coupon_code="TEST10"
+        )
+        self.assertEqual(result["summary"]["subtotalCents"], 2000)
+        self.assertEqual(result["summary"]["discountCents"], 200)
+        self.assertEqual(result["summary"]["subtotalAfterDiscountCents"], 1800)
+        self.assertEqual(result["summary"]["taxCents"], 184)
+
+    def test_coupon_min_spend_rejection(self):
+        # 1x $10.00 item when SAVE5 requires $20.00 min
+        items = [{"productId": self.product.id, "quantity": 1}]
+        result = PricingEngine.calculate(
+            items_data=items,
+            fulfillment_type="PICKUP",
+            coupon_code="SAVE5"
+        )
+        self.assertEqual(result["summary"]["discountCents"], 0)
+        self.assertTrue(any("requires a minimum order subtotal" in w for w in result["warnings"]))
+
+
+class CartAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.category = Category.objects.create(name="Sandwiches", slug="sandwiches")
+        self.product = Product.objects.create(
+            category=self.category,
+            name="Famous Chicago Sweet Steak",
+            price_cents=1199,
+            is_in_stock=True
+        )
+        self.coupon = Coupon.objects.create(
+            code="WELCOME10",
+            discount_type="PERCENTAGE",
+            discount_value=10.0,
+            min_order_subtotal_cents=0,
+            is_active=True
+        )
+
+    def test_cart_calculate_pickup_endpoint(self):
+        url = reverse("cart-calculate")
         payload = {
-            "items": [{"product_id": self.product.id, "quantity": 1}],
-            "fulfillment_type": "DELIVERY",
+            "fulfillmentType": "PICKUP",
+            "items": [{"productId": self.product.id, "quantity": 1}]
         }
-        response = self.client.post("/api/v1/cart/calculate/", payload, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["delivery_fee_cents"], 399)
-        self.assertEqual(response.data["total_cents"], 1611)
-        self.assertEqual(response.data["total"], 16.11)
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["valid"])
+        self.assertEqual(response.data["summary"]["subtotal"], 11.99)
+        self.assertEqual(response.data["summary"]["deliveryFee"], 0.0)
+
+    def test_cart_calculate_delivery_within_zone(self):
+        url = reverse("cart-calculate")
+        payload = {
+            "fulfillmentType": "DELIVERY",
+            "deliveryAddress": {
+                "street": "7300 S Shore Dr",
+                "city": "Chicago",
+                "state": "IL",
+                "zipCode": "60649",
+                "latitude": 41.7628,
+                "longitude": -87.5684
+            },
+            "items": [{"productId": self.product.id, "quantity": 2}]
+        }
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["valid"])
+        self.assertTrue(response.data["deliveryEligible"])
+        self.assertEqual(response.data["summary"]["deliveryFee"], 3.99)
+        self.assertLessEqual(response.data["deliveryDistanceMiles"], 3.0)
+
+    def test_cart_calculate_delivery_out_of_zone_returns_400(self):
+        url = reverse("cart-calculate")
+        payload = {
+            "fulfillmentType": "DELIVERY",
+            "deliveryAddress": {
+                "street": "100 N State St",
+                "city": "Chicago",
+                "state": "IL",
+                "zipCode": "60602",
+                "latitude": 41.8840,
+                "longitude": -87.6280
+            },
+            "items": [{"productId": self.product.id, "quantity": 2}]
+        }
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(response.data["valid"])
+        self.assertEqual(response.data["errorCode"], "OUT_OF_DELIVERY_ZONE")
+        self.assertGreater(response.data["calculatedDistanceMiles"], 3.0)
+
+    def test_validate_coupon_api(self):
+        url = reverse("validate-coupon")
+        # Valid coupon test
+        res = self.client.post(url, {"code": "WELCOME10", "subtotal": 30.00}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertTrue(res.data["valid"])
+        self.assertEqual(res.data["discountAmount"], 3.00)
+
+        # Non-existent coupon test
+        res_invalid = self.client.post(url, {"code": "FAKESTEAK99", "subtotal": 30.00}, format="json")
+        self.assertEqual(res_invalid.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(res_invalid.data["valid"])
