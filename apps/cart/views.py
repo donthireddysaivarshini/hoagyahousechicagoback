@@ -176,7 +176,7 @@ class CreateCheckoutOrderView(APIView):
 
         return Response({
             "orderId": order.id,
-            "orderNumber": f"HH-{order.id:04d}",
+            "orderNumber": order.order_number,
             "fulfillmentType": order.fulfillment_type,
             "deliveryDistanceMiles": float(order.delivery_distance_miles),
             "summary": calc["summary"],

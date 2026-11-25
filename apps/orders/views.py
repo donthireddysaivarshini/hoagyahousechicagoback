@@ -1,64 +1,106 @@
-from rest_framework import generics, status
+from django.db import models
+from rest_framework.views import APIView
 from rest_framework.response import Response
+from rest_framework import status, permissions
 from orders.models import ApplicationOrder
-from rest_framework import serializers
+from orders.serializers import OrderDetailSerializer
 
 
-class OrderItemSerializer(serializers.ModelSerializer):
-    unit_price = serializers.SerializerMethodField()
-    line_total = serializers.SerializerMethodField()
-
-    class Meta:
-        from orders.models import ApplicationOrderItem
-        model = ApplicationOrderItem
-        fields = ["id", "item_name", "unit_price", "quantity", "modifiers_summary", "line_total"]
-
-    def get_unit_price(self, obj):
-        return f"${obj.unit_price_cents / 100:.2f}"
-
-    def get_line_total(self, obj):
-        return f"${obj.line_total_cents / 100:.2f}"
+def get_order_by_lookup(lookup):
+    """
+    Finds order by numeric primary key or order_number string (e.g. HH-2611-8F92).
+    """
+    if str(lookup).isdigit():
+        return ApplicationOrder.objects.filter(id=int(lookup)).prefetch_related("items").first()
+    return ApplicationOrder.objects.filter(order_number__iexact=lookup).prefetch_related("items").first()
 
 
-class OrderDetailSerializer(serializers.ModelSerializer):
-    items = OrderItemSerializer(many=True, read_only=True)
-    subtotal = serializers.SerializerMethodField()
-    tax = serializers.SerializerMethodField()
-    delivery_fee = serializers.SerializerMethodField()
-    total = serializers.SerializerMethodField()
+class OrderDetailView(APIView):
+    """
+    Fetches comprehensive order details by ID or order_number.
+    Publicly accessible to support customer tracking.
+    """
+    def get(self, request, lookup):
+        order = get_order_by_lookup(lookup)
+        if not order:
+            return Response({"error": f"Order '{lookup}' not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    class Meta:
-        model = ApplicationOrder
-        fields = [
-            "id",
-            "customer_name",
-            "customer_email",
-            "customer_phone",
-            "fulfillment_type",
-            "delivery_address",
-            "status",
-            "payment_status",
-            "subtotal",
-            "tax",
-            "delivery_fee",
-            "total",
-            "items",
-            "created_at",
-        ]
-
-    def get_subtotal(self, obj):
-        return f"${obj.subtotal_cents / 100:.2f}"
-
-    def get_tax(self, obj):
-        return f"${obj.tax_cents / 100:.2f}"
-
-    def get_delivery_fee(self, obj):
-        return f"${obj.delivery_fee_cents / 100:.2f}"
-
-    def get_total(self, obj):
-        return f"${obj.total_cents / 100:.2f}"
+        serializer = OrderDetailSerializer(order)
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-class OrderDetailView(generics.RetrieveAPIView):
-    queryset = ApplicationOrder.objects.all().prefetch_related("items")
-    serializer_class = OrderDetailSerializer
+class OrderHistoryView(APIView):
+    """
+    Lists order history for the currently logged in user, or by email query param.
+    """
+    def get(self, request):
+        email = request.query_params.get("email")
+        if request.user.is_authenticated:
+            orders = ApplicationOrder.objects.filter(
+                models.Q(user=request.user) | models.Q(customer_email__iexact=request.user.email)
+            ).prefetch_related("items")
+        elif email:
+            orders = ApplicationOrder.objects.filter(customer_email__iexact=email).prefetch_related("items")
+        else:
+            return Response(
+                {"error": "Please sign in or provide an email to view order history."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        serializer = OrderDetailSerializer(orders, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class OrderStatusTransitionView(APIView):
+    """
+    Kitchen staff endpoint to progress order along the finite state machine:
+    RECEIVED -> CONFIRMED -> PREPARING -> READY_FOR_PICKUP / OUT_FOR_DELIVERY -> COMPLETED
+    """
+    def post(self, request, lookup):
+        order = get_order_by_lookup(lookup)
+        if not order:
+            return Response({"error": f"Order '{lookup}' not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        target_status = request.data.get("status")
+        reason = request.data.get("reason", "")
+
+        valid_transitions = {
+            "CONFIRMED": order.mark_confirmed,
+            "PREPARING": order.mark_preparing,
+            "READY": order.mark_ready,
+            "READY_FOR_PICKUP": order.mark_ready,
+            "OUT_FOR_DELIVERY": order.mark_ready,
+            "COMPLETED": order.mark_completed,
+            "CANCELLED": lambda: order.mark_cancelled(reason=reason),
+        }
+
+        if target_status not in valid_transitions:
+            return Response({
+                "error": f"Invalid target status '{target_status}'. Allowed: {list(valid_transitions.keys())}"
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        valid_transitions[target_status]()
+        order.refresh_from_db()
+
+        return Response({
+            "success": True,
+            "order_number": order.order_number,
+            "status": order.status,
+            "statusLabel": order.status_label,
+            "payment_status": order.payment_status,
+        }, status=status.HTTP_200_OK)
+
+
+class OrderReceiptView(APIView):
+    """
+    Returns printable Kitchen Order Ticket (KOT) format.
+    """
+    def get(self, request, lookup):
+        order = get_order_by_lookup(lookup)
+        if not order:
+            return Response({"error": f"Order '{lookup}' not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({
+            "order_number": order.order_number,
+            "ticket": order.get_kot_ticket(),
+        }, status=status.HTTP_200_OK)

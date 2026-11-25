@@ -1,3 +1,176 @@
 from django.test import TestCase
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from rest_framework import status
+from orders.models import ApplicationOrder, ApplicationOrderItem
+from catalog.models import Category, Product
 
-# Create your tests here.
+User = get_user_model()
+
+
+class OrderModelTests(TestCase):
+    def setUp(self):
+        self.category = Category.objects.create(name="Famous Hoagies", slug="famous-hoagies")
+        self.product = Product.objects.create(
+            category=self.category,
+            name="Famous Chicago Sweet Steak",
+            price_cents=1199,
+        )
+
+    def test_order_number_auto_generation(self):
+        order = ApplicationOrder.objects.create(
+            customer_name="Test Customer",
+            customer_email="test@chicago.com",
+            customer_phone="773-555-0001",
+            total_cents=1500,
+        )
+        self.assertTrue(order.order_number.startswith("HH-"))
+        self.assertEqual(len(order.order_number.split("-")), 3)
+
+    def test_order_state_machine_transitions(self):
+        order = ApplicationOrder.objects.create(
+            customer_name="Chef Marcus",
+            customer_email="marcus@hoagy.com",
+            customer_phone="773-555-0002",
+            fulfillment_type="PICKUP",
+            total_cents=2000,
+        )
+        self.assertEqual(order.status, "RECEIVED")
+        self.assertEqual(order.payment_status, "UNPAID")
+
+        # Confirm
+        order.mark_confirmed()
+        self.assertEqual(order.status, "CONFIRMED")
+        self.assertEqual(order.payment_status, "PAID")
+
+        # Preparing
+        order.mark_preparing()
+        self.assertEqual(order.status, "PREPARING")
+
+        # Ready (pickup)
+        order.mark_ready()
+        self.assertEqual(order.status, "READY_FOR_PICKUP")
+
+        # Completed
+        order.mark_completed()
+        self.assertEqual(order.status, "COMPLETED")
+
+    def test_order_ready_delivery_transition(self):
+        order = ApplicationOrder.objects.create(
+            customer_name="Delivery Customer",
+            customer_email="del@hoagy.com",
+            customer_phone="773-555-0003",
+            fulfillment_type="DELIVERY",
+            delivery_address="7300 S Shore Dr",
+            total_cents=2500,
+        )
+        order.mark_ready()
+        self.assertEqual(order.status, "OUT_FOR_DELIVERY")
+
+    def test_kot_ticket_generation(self):
+        order = ApplicationOrder.objects.create(
+            customer_name="Elena Ticket",
+            customer_email="elena@ticket.com",
+            customer_phone="773-555-9988",
+            fulfillment_type="PICKUP",
+            subtotal_cents=2398,
+            tax_cents=246,
+            total_cents=2644,
+        )
+        ApplicationOrderItem.objects.create(
+            order=order,
+            product=self.product,
+            item_name="Famous Chicago Sweet Steak",
+            unit_price_cents=1199,
+            quantity=2,
+            modifiers_summary="French Hoagy, Sweet Peppers",
+            line_total_cents=2398,
+        )
+        ticket = order.get_kot_ticket()
+        self.assertIn("HOAGY HOUSE CHICAGO", ticket)
+        self.assertIn(order.order_number, ticket)
+        self.assertIn("Famous Chicago Sweet Steak", ticket)
+        self.assertIn("100% PORK FREE", ticket)
+
+
+class OrderAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            email="orderapi@southside.com",
+            password="SecurePassword999!"
+        )
+        self.order = ApplicationOrder.objects.create(
+            user=self.user,
+            customer_name="Order API Customer",
+            customer_email="orderapi@southside.com",
+            customer_phone="773-555-4321",
+            fulfillment_type="PICKUP",
+            subtotal_cents=1500,
+            tax_cents=154,
+            total_cents=1654,
+            status="CONFIRMED",
+            payment_status="PAID"
+        )
+        ApplicationOrderItem.objects.create(
+            order=self.order,
+            item_name="Steak Burger",
+            unit_price_cents=1500,
+            quantity=1,
+            line_total_cents=1500,
+        )
+
+    def test_get_order_detail_by_id(self):
+        response = self.client.get(f"/api/v1/orders/{self.order.id}/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["customerName"], "Order API Customer")
+        self.assertEqual(response.data["orderId"], self.order.order_number)
+        self.assertEqual(len(response.data["items"]), 1)
+
+    def test_get_order_detail_by_order_number(self):
+        response = self.client.get(f"/api/v1/orders/{self.order.order_number}/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["order_number"], self.order.order_number)
+
+    def test_get_nonexistent_order_returns_404(self):
+        response = self.client.get("/api/v1/orders/999999/")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_order_history_authenticated(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.get("/api/v1/orders/history/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["customer_email"], "orderapi@southside.com")
+
+    def test_order_history_by_email_query(self):
+        response = self.client.get("/api/v1/orders/history/?email=orderapi@southside.com")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_order_status_transition_api(self):
+        # Progress to PREPARING
+        res = self.client.post(f"/api/v1/orders/{self.order.id}/transition/", {
+            "status": "PREPARING"
+        }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["status"], "PREPARING")
+
+        # Progress to READY
+        res2 = self.client.post(f"/api/v1/orders/{self.order.id}/transition/", {
+            "status": "READY"
+        }, format="json")
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertEqual(res2.data["status"], "READY_FOR_PICKUP")
+
+        # Invalid status should return 400
+        res3 = self.client.post(f"/api/v1/orders/{self.order.id}/transition/", {
+            "status": "NONEXISTENT_STATUS"
+        }, format="json")
+        self.assertEqual(res3.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_order_receipt_endpoint(self):
+        response = self.client.get(f"/api/v1/orders/{self.order.id}/receipt/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("ticket", response.data)
+        self.assertIn("HOAGY HOUSE CHICAGO", response.data["ticket"])

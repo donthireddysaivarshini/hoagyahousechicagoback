@@ -1,0 +1,108 @@
+from rest_framework import serializers
+from orders.models import ApplicationOrder, ApplicationOrderItem
+
+
+class OrderItemSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(source="item_name", read_only=True)
+    price = serializers.SerializerMethodField()
+    numericPrice = serializers.SerializerMethodField()
+    img = serializers.CharField(source="product_img", read_only=True)
+    selectedOptions = serializers.SerializerMethodField()
+    unit_price = serializers.SerializerMethodField()
+    line_total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ApplicationOrderItem
+        fields = [
+            "id",
+            "name",
+            "item_name",
+            "price",
+            "numericPrice",
+            "quantity",
+            "img",
+            "selectedOptions",
+            "modifiers_summary",
+            "unit_price",
+            "line_total",
+        ]
+
+    def get_price(self, obj):
+        return f"${obj.line_total_cents / 100:.2f}"
+
+    def get_numericPrice(self, obj):
+        return round(obj.line_total_cents / 100.0, 2)
+
+    def get_unit_price(self, obj):
+        return f"${obj.unit_price_cents / 100:.2f}"
+
+    def get_line_total(self, obj):
+        return f"${obj.line_total_cents / 100:.2f}"
+
+    def get_selectedOptions(self, obj):
+        if obj.modifiers_summary:
+            return [m.strip() for m in obj.modifiers_summary.split(",") if m.strip()]
+        return []
+
+
+class OrderDetailSerializer(serializers.ModelSerializer):
+    orderId = serializers.CharField(source="order_number", read_only=True)
+    timestamp = serializers.SerializerMethodField()
+    customerName = serializers.CharField(source="customer_name", read_only=True)
+    customerEmail = serializers.CharField(source="customer_email", read_only=True)
+    customerPhone = serializers.CharField(source="customer_phone", read_only=True)
+    fulfillmentType = serializers.CharField(source="fulfillment_type", read_only=True)
+    deliveryAddress = serializers.CharField(source="delivery_address", read_only=True)
+    orderNotes = serializers.CharField(source="order_notes", read_only=True)
+    statusLabel = serializers.CharField(source="status_label", read_only=True)
+    items = OrderItemSerializer(many=True, read_only=True)
+    subtotal = serializers.FloatField(read_only=True)
+    tax = serializers.FloatField(read_only=True)
+    deliveryFee = serializers.FloatField(source="delivery_fee", read_only=True)
+    discount = serializers.FloatField(read_only=True)
+    total = serializers.FloatField(read_only=True)
+    kot_text = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ApplicationOrder
+        fields = [
+            "id",
+            "orderId",
+            "order_number",
+            "timestamp",
+            "created_at",
+            "customerName",
+            "customer_name",
+            "customerEmail",
+            "customer_email",
+            "customerPhone",
+            "customer_phone",
+            "fulfillmentType",
+            "fulfillment_type",
+            "deliveryAddress",
+            "delivery_address",
+            "delivery_distance_miles",
+            "orderNotes",
+            "order_notes",
+            "status",
+            "statusLabel",
+            "payment_status",
+            "subtotal",
+            "subtotal_cents",
+            "tax",
+            "tax_cents",
+            "deliveryFee",
+            "delivery_fee_cents",
+            "discount",
+            "discount_cents",
+            "total",
+            "total_cents",
+            "items",
+            "kot_text",
+        ]
+
+    def get_timestamp(self, obj):
+        return obj.created_at.strftime("%b %d, %Y, %I:%M %p")
+
+    def get_kot_text(self, obj):
+        return obj.get_kot_ticket()
