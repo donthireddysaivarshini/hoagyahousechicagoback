@@ -247,3 +247,117 @@ class SavedAddressAPITests(TestCase):
 
         addr2.refresh_from_db()
         self.assertTrue(addr2.is_default)
+
+
+class AuthAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def test_google_auth_endpoint_and_jwt_generation(self):
+        # Place an unassigned guest order first to test reconciliation
+        guest_order = ApplicationOrder.objects.create(
+            customer_name="Elena Guest",
+            customer_email="elena@southside.com",
+            customer_phone="773-555-9000",
+            total_cents=2500,
+            status="CONFIRMED",
+            payment_status="PAID"
+        )
+        self.assertIsNone(guest_order.user)
+
+        response = self.client.post("/api/v1/auth/google/", {
+            "id_token": "mock_token_elena@southside.com"
+        }, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["success"])
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+        self.assertEqual(response.data["user"]["email"], "elena@southside.com")
+
+        # Verify historical guest order reconciliation
+        guest_order.refresh_from_db()
+        self.assertIsNotNone(guest_order.user)
+        self.assertEqual(guest_order.user.email, "elena@southside.com")
+
+    def test_current_user_unauthenticated(self):
+        response = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["authenticated"])
+
+    def test_current_user_authenticated_and_profile_patch(self):
+        user = User.objects.create_user(
+            email="marcus@chicago.com",
+            full_name="Marcus",
+            phone_number="773-000-1111"
+        )
+        self.client.force_authenticate(user=user)
+
+        # Check me
+        response = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["authenticated"])
+        self.assertEqual(response.data["user"]["email"], "marcus@chicago.com")
+
+        # Patch profile
+        patch_resp = self.client.patch("/api/v1/auth/profile/", {
+            "full_name": "Marcus Johnson Jr.",
+            "phone_number": "773-999-8888"
+        }, format="json")
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        user.refresh_from_db()
+        self.assertEqual(user.full_name, "Marcus Johnson Jr.")
+        self.assertEqual(user.phone_number, "773-999-8888")
+
+    def test_saved_addresses_crud_api(self):
+        user = User.objects.create_user(email="addresses@southside.com")
+        self.client.force_authenticate(user=user)
+
+        # Create address 1
+        res1 = self.client.post("/api/v1/auth/addresses/", {
+            "label": "Home",
+            "street_address": "7116 S Yates Blvd",
+            "city": "Chicago",
+            "state": "IL",
+            "postal_code": "60649"
+        }, format="json")
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res1.data["is_default"])  # First should automatically default
+        addr1_id = res1.data["id"]
+
+        # Create address 2 (set default)
+        res2 = self.client.post("/api/v1/auth/addresses/", {
+            "label": "Office",
+            "street_address": "5801 S Ellis Ave",
+            "city": "Chicago",
+            "state": "IL",
+            "postal_code": "60637",
+            "is_default": True
+        }, format="json")
+        self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res2.data["is_default"])
+
+        # Check addr 1 is no longer default
+        addr1 = SavedAddress.objects.get(pk=addr1_id)
+        self.assertFalse(addr1.is_default)
+
+        # Create address 3
+        res3 = self.client.post("/api/v1/auth/addresses/", {
+            "label": "Cousin's Place",
+            "street_address": "2200 E 71st St",
+            "city": "Chicago",
+            "state": "IL",
+            "postal_code": "60649"
+        }, format="json")
+        self.assertEqual(res3.status_code, status.HTTP_201_CREATED)
+
+        # Create address 4 should be rejected with 400 (max 3)
+        res4 = self.client.post("/api/v1/auth/addresses/", {
+            "label": "Gym",
+            "street_address": "7500 S South Shore Dr",
+            "city": "Chicago",
+            "state": "IL",
+            "postal_code": "60649"
+        }, format="json")
+        self.assertEqual(res4.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("maximum of 3", str(res4.data))

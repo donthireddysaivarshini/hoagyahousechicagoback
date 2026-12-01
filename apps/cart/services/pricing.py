@@ -46,9 +46,15 @@ class PricingEngine:
             if quantity <= 0:
                 continue
 
-            try:
-                product = Product.objects.get(id=product_id)
-            except (Product.DoesNotExist, ValueError, TypeError):
+            product = None
+            if str(product_id).isdigit():
+                product = Product.objects.filter(id=int(product_id)).first()
+            if product is None and product_id:
+                product = Product.objects.filter(slug=str(product_id)).first()
+            if product is None and item.get("name"):
+                product = Product.objects.filter(name__iexact=str(item.get("name")).strip()).first()
+
+            if product is None:
                 warnings.append(f"Product ID {product_id} not found; omitted from calculation.")
                 continue
 
@@ -63,9 +69,17 @@ class PricingEngine:
                 or item.get("selectedModifiers")
                 or []
             )
-            # Filter valid integers
             clean_mod_ids = [int(m) for m in mod_ids if str(m).isdigit()]
             modifiers = list(ModifierOption.objects.filter(id__in=clean_mod_ids, is_available=True))
+
+            # Fallback: match human-readable selectedOptions strings (e.g. "Bread: Toasted Garlic Brioche")
+            if not modifiers and item.get("selectedOptions"):
+                selected_opts_text = " ".join(str(x) for x in item.get("selectedOptions", [])).lower()
+                for opt in ModifierOption.objects.filter(
+                    modifier_group__products=product, is_available=True
+                ).distinct():
+                    if opt.name.lower() in selected_opts_text:
+                        modifiers.append(opt)
 
             mod_extra_cents = sum(m.price_cents for m in modifiers)
             unit_price_cents = product.price_cents + mod_extra_cents

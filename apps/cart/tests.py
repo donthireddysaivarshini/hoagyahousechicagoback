@@ -207,3 +207,24 @@ class CartAPITests(TestCase):
         res_invalid = self.client.post(url, {"code": "FAKESTEAK99", "subtotal": 30.00}, format="json")
         self.assertEqual(res_invalid.status_code, status.HTTP_404_NOT_FOUND)
         self.assertFalse(res_invalid.data["valid"])
+
+    def test_slug_lookup_and_modifier_string_matching(self):
+        from catalog.models import ModifierGroup, ModifierOption
+        group = ModifierGroup.objects.create(name="Choice of Bread", selection_type="SINGLE")
+        group.products.add(self.product)
+        ModifierOption.objects.create(
+            modifier_group=group,
+            name="Toasted Garlic Brioche",
+            price_cents=75,
+            is_available=True,
+        )
+        res = self.client.post("/api/cart/calculate/", {
+            "items": [{
+                "productId": self.product.slug,
+                "quantity": 1,
+                "selectedOptions": ["Bread: Toasted Garlic Brioche"],
+            }],
+            "fulfillmentType": "PICKUP",
+        }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["summary"]["subtotalCents"], self.product.price_cents + 75)
