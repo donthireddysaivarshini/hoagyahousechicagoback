@@ -3,7 +3,8 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from django.conf import settings
-from cart.models import Coupon
+from cart.models import Coupon, Cart, CartItem
+from catalog.models import Product, ProductVariant, ModifierOption
 from cart.services.pricing import PricingEngine
 from orders.models import (
     ApplicationOrder,
@@ -225,3 +226,94 @@ class CreateCheckoutOrderView(APIView):
             "status": order.status,
             "paymentStatus": order.payment_status,
         }, status=status.HTTP_201_CREATED)
+
+
+class CartSyncView(APIView):
+    """
+    Persistent cart API preserving distinct customized cart items
+    (distinct combinations of product + variant + modifier set stay separate).
+    Supports authenticated users or session-key guests.
+    """
+    permission_classes = [AllowAny]
+
+    def _get_or_create_cart(self, request):
+        if request.user.is_authenticated:
+            cart, _ = Cart.objects.get_or_create(user=request.user)
+            return cart
+        if not request.session.session_key:
+            request.session.create()
+        cart, _ = Cart.objects.get_or_create(session_key=request.session.session_key, user=None)
+        return cart
+
+    def _serialize_cart(self, cart):
+        items_out = []
+        for ci in cart.items.select_related("product", "variant").prefetch_related("selected_modifiers").all():
+            mod_ids = sorted(m.id for m in ci.selected_modifiers.all())
+            key = f"{ci.product.slug or ci.product.id}::v={ci.variant_id or 0}::m={','.join(str(x) for x in mod_ids)}"
+            items_out.append({
+                "id": ci.product.slug or str(ci.product.id),
+                "cartKey": key,
+                "productId": ci.product.id,
+                "slug": ci.product.slug,
+                "variantId": ci.variant_id,
+                "variantName": ci.variant.name if ci.variant else None,
+                "name": f"{ci.product.name} ({ci.variant.name})" if ci.variant else ci.product.name,
+                "numericPrice": ci.unit_price,
+                "price": f"${ci.unit_price:.2f}",
+                "quantity": ci.quantity,
+                "modifierIds": mod_ids,
+                "selectedOptions": [m.name for m in ci.selected_modifiers.all()],
+                "lineTotalCents": ci.line_total_cents,
+            })
+        return {
+            "cartId": cart.id,
+            "itemCount": sum(i["quantity"] for i in items_out),
+            "subtotalCents": cart.subtotal_cents,
+            "subtotal": cart.subtotal,
+            "items": items_out,
+        }
+
+    def get(self, request):
+        cart = self._get_or_create_cart(request)
+        return Response(self._serialize_cart(cart), status=status.HTTP_200_OK)
+
+    def post(self, request):
+        cart = self._get_or_create_cart(request)
+        product_lookup = request.data.get("productId") or request.data.get("product_id")
+        quantity = int(request.data.get("quantity", 1))
+        variant_id = request.data.get("variantId") or request.data.get("variant_id")
+        mod_ids = sorted(int(m) for m in (request.data.get("modifierIds") or request.data.get("modifier_ids") or []) if str(m).isdigit())
+
+        product = None
+        if str(product_lookup).isdigit():
+            product = Product.objects.filter(id=int(product_lookup), is_in_stock=True).first()
+        elif product_lookup:
+            product = Product.objects.filter(slug=str(product_lookup), is_in_stock=True).first()
+
+        if not product:
+            return Response({"error": "Product not found or out of stock."}, status=status.HTTP_404_NOT_FOUND)
+
+        variant = ProductVariant.objects.filter(id=variant_id, product=product).first() if variant_id else None
+
+        # Match existing line ONLY when product + variant + exact sorted modifier ID set match
+        matched_line = None
+        for ci in cart.items.filter(product=product, variant=variant).prefetch_related("selected_modifiers"):
+            existing_mods = sorted(ci.selected_modifiers.values_list("id", flat=True))
+            if existing_mods == mod_ids:
+                matched_line = ci
+                break
+
+        if matched_line:
+            matched_line.quantity += max(1, quantity)
+            matched_line.save(update_fields=["quantity"])
+        else:
+            line = CartItem.objects.create(cart=cart, product=product, variant=variant, quantity=max(1, quantity))
+            if mod_ids:
+                line.selected_modifiers.set(ModifierOption.objects.filter(id__in=mod_ids, is_available=True))
+
+        return Response(self._serialize_cart(cart), status=status.HTTP_200_OK)
+
+    def delete(self, request):
+        cart = self._get_or_create_cart(request)
+        cart.items.all().delete()
+        return Response(self._serialize_cart(cart), status=status.HTTP_200_OK)

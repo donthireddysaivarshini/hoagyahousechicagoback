@@ -270,3 +270,27 @@ class CartAPITests(TestCase):
         }, format="json")
         self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
         self.assertEqual(res_ok.data["summary"]["subtotalCents"], 1499)
+
+    def test_persistent_cart_keeps_distinct_customized_lines_separate(self):
+        from catalog.models import ModifierGroup, ModifierOption
+        grp = ModifierGroup.objects.create(name="Bread Test", selection_type="SINGLE")
+        m1 = ModifierOption.objects.create(modifier_group=grp, name="French Roll", price_cents=0)
+        m2 = ModifierOption.objects.create(modifier_group=grp, name="Brioche Roll", price_cents=75)
+
+        r1 = self.client.post("/api/cart/items/", {
+            "productId": self.product.id,
+            "modifierIds": [m1.id],
+            "quantity": 1,
+        }, format="json")
+        self.assertEqual(r1.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(r1.data["items"]), 1)
+
+        r2 = self.client.post("/api/cart/items/", {
+            "productId": self.product.id,
+            "modifierIds": [m2.id],
+            "quantity": 2,
+        }, format="json")
+        self.assertEqual(r2.status_code, status.HTTP_200_OK)
+        # Distinct modifier selections must remain 2 separate cart lines!
+        self.assertEqual(len(r2.data["items"]), 2)
+        self.assertEqual(r2.data["itemCount"], 3)

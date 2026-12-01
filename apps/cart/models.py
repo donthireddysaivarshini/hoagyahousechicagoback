@@ -1,7 +1,7 @@
 from django.db import models
 from django.conf import settings
 from django.utils import timezone
-from catalog.models import Product, ModifierOption
+from catalog.models import Product, ProductVariant, ModifierOption
 
 
 class Coupon(models.Model):
@@ -98,14 +98,19 @@ class Cart(models.Model):
 class CartItem(models.Model):
     cart = models.ForeignKey(Cart, related_name="items", on_delete=models.CASCADE)
     product = models.ForeignKey(Product, on_delete=models.CASCADE)
+    variant = models.ForeignKey(ProductVariant, null=True, blank=True, on_delete=models.SET_NULL)
     quantity = models.PositiveIntegerField(default=1)
     selected_modifiers = models.ManyToManyField(ModifierOption, blank=True)
     added_at = models.DateTimeField(auto_now_add=True)
 
     @property
+    def base_price_cents(self):
+        return self.variant.price_cents if self.variant else self.product.price_cents
+
+    @property
     def unit_price_cents(self):
         mod_cost = sum(m.price_cents for m in self.selected_modifiers.all())
-        return self.product.price_cents + mod_cost
+        return self.base_price_cents + mod_cost
 
     @property
     def line_total_cents(self):
