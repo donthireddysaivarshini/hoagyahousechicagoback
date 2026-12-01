@@ -1,8 +1,21 @@
-from django.test import TestCase
+from io import BytesIO
+from PIL import Image
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework import status
-from catalog.models import Category, Product, ModifierGroup, ModifierOption
+from catalog.models import Category, Product, ProductImage, ModifierGroup, ModifierOption
+from catalog.validators import validate_image_file
+import tempfile
+
+
+def _make_test_image_bytes(fmt="WEBP"):
+    buf = BytesIO()
+    img = Image.new("RGB", (40, 40), color=(255, 184, 52))
+    img.save(buf, format=fmt)
+    return buf.getvalue()
 
 
 class CatalogModelTests(TestCase):
@@ -141,3 +154,54 @@ class CatalogAPITests(TestCase):
         self.assertEqual(
             response.data["modifierGroups"][0]["options"][0]["name"], "Hot Giardiniera"
         )
+
+
+class CatalogMediaTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.category = Category.objects.create(name="Media Cat", slug="media-cat", sort_order=1)
+
+    def test_validator_rejects_invalid_extension_and_oversized(self):
+        bad_file = SimpleUploadedFile("script.exe", b"not-an-image", content_type="application/octet-stream")
+        with self.assertRaises(ValidationError):
+            validate_image_file(bad_file)
+
+        fake_big = SimpleUploadedFile("huge.jpg", b"x" * (5 * 1024 * 1024 + 10), content_type="image/jpeg")
+        with self.assertRaises(ValidationError):
+            validate_image_file(fake_big)
+
+    def test_product_upload_gallery_and_serializer_urls(self):
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                img_file = SimpleUploadedFile("hoagy.webp", _make_test_image_bytes("WEBP"), content_type="image/webp")
+                gallery_file = SimpleUploadedFile("hoagy2.png", _make_test_image_bytes("PNG"), content_type="image/png")
+
+                cat_img = SimpleUploadedFile("cat.jpg", _make_test_image_bytes("JPEG"), content_type="image/jpeg")
+                self.category.image = cat_img
+                self.category.full_clean()
+                self.category.save()
+
+                prod = Product.objects.create(
+                    category=self.category,
+                    name="Gallery Philly",
+                    price_cents=1099,
+                    image=img_file,
+                )
+                ProductImage.objects.create(
+                    product=prod,
+                    image=gallery_file,
+                    alt_text="Cross-section view",
+                    is_primary=False,
+                    sort_order=2,
+                )
+
+                cat_res = self.client.get(reverse("category-list"))
+                self.assertEqual(cat_res.status_code, status.HTTP_200_OK)
+                cat_obj = next(c for c in cat_res.data if c["slug"] == "media-cat")
+                self.assertIn("/media/categories/", cat_obj["imageUrl"])
+
+                prod_res = self.client.get(reverse("product-detail", kwargs={"lookup": prod.slug}))
+                self.assertEqual(prod_res.status_code, status.HTTP_200_OK)
+                self.assertIn("/media/products/", prod_res.data["img"])
+                self.assertEqual(len(prod_res.data["images"]), 1)
+                self.assertEqual(prod_res.data["images"][0]["altText"], "Cross-section view")

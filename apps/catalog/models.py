@@ -1,5 +1,6 @@
 from django.db import models
 from django.utils.text import slugify
+from catalog.validators import validate_image_file
 
 
 class Category(models.Model):
@@ -8,7 +9,14 @@ class Category(models.Model):
     """
     slug = models.SlugField(max_length=128, unique=True, db_index=True)
     name = models.CharField(max_length=128)
-    icon = models.CharField(max_length=255, blank=True, help_text="Lucide or icon key")
+    icon = models.CharField(max_length=255, blank=True, help_text="Legacy asset path fallback")
+    image = models.ImageField(
+        upload_to="categories/",
+        null=True,
+        blank=True,
+        validators=[validate_image_file],
+        help_text="Uploaded category thumbnail (JPG/PNG/WEBP, max 5MB)"
+    )
     description = models.TextField(blank=True)
     sort_order = models.IntegerField(default=0)
     is_active = models.BooleanField(default=True)
@@ -37,7 +45,14 @@ class Product(models.Model):
     details = models.TextField(blank=True, help_text="Ingredients and culinary description")
     price_cents = models.PositiveIntegerField(default=0, help_text="Base price in cents (e.g. 1199 = $11.99)")
     price_str = models.CharField(max_length=32, blank=True, help_text="Display string, e.g. $11.99")
-    img = models.CharField(max_length=255, blank=True, help_text="Image path or URL")
+    img = models.CharField(max_length=255, blank=True, help_text="Legacy image path fallback")
+    image = models.ImageField(
+        upload_to="products/",
+        null=True,
+        blank=True,
+        validators=[validate_image_file],
+        help_text="Main product image upload (JPG/PNG/WEBP, max 5MB)"
+    )
     is_in_stock = models.BooleanField(default=True, db_index=True, help_text="The 86-list toggle (unchecked = Sold Out)")
     is_popular = models.BooleanField(default=False)
     is_halal_certified = models.BooleanField(default=True, help_text="100% Beef & Turkey - No Pork")
@@ -108,6 +123,13 @@ class ModifierOption(models.Model):
     """
     modifier_group = models.ForeignKey(ModifierGroup, related_name="options", on_delete=models.CASCADE)
     name = models.CharField(max_length=128, help_text="Option name, e.g. 'Toasted Garlic Brioche'")
+    image = models.ImageField(
+        upload_to="modifiers/",
+        null=True,
+        blank=True,
+        validators=[validate_image_file],
+        help_text="Optional modifier thumbnail (JPG/PNG/WEBP, max 5MB)"
+    )
     price_cents = models.PositiveIntegerField(default=0, help_text="Additional price in cents (e.g. 75 = +$0.75)")
     is_available = models.BooleanField(default=True, help_text="86-toggle for specific ingredient/modifier")
     sort_order = models.IntegerField(default=0)
@@ -125,3 +147,32 @@ class ModifierOption(models.Model):
     @property
     def price_adjustment(self):
         return round(self.price_cents / 100.0, 2)
+
+
+class ProductImage(models.Model):
+    """
+    Multi-image gallery for menu products managed directly inside ProductAdmin.
+    """
+    product = models.ForeignKey(Product, related_name="images", on_delete=models.CASCADE)
+    image = models.ImageField(
+        upload_to="products/",
+        validators=[validate_image_file],
+        help_text="Gallery image (JPG/PNG/WEBP, max 5MB)"
+    )
+    alt_text = models.CharField(max_length=255, blank=True)
+    is_primary = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-is_primary", "sort_order", "id"]
+        verbose_name = "Product Image"
+        verbose_name_plural = "Product Gallery Images"
+
+    def save(self, *args, **kwargs):
+        if self.is_primary:
+            ProductImage.objects.filter(product=self.product, is_primary=True).exclude(pk=self.pk).update(is_primary=False)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.product.name} Image #{self.id or 'New'}"

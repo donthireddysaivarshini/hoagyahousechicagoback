@@ -1,5 +1,27 @@
 from rest_framework import serializers
-from catalog.models import Category, Product, ModifierGroup, ModifierOption
+from catalog.models import Category, Product, ProductImage, ModifierGroup, ModifierOption
+
+
+def _build_media_url(serializer, image_field, legacy_path=""):
+    request = serializer.context.get("request")
+    if image_field and getattr(image_field, "url", None):
+        url = image_field.url
+        return request.build_absolute_uri(url) if request else url
+    return legacy_path or ""
+
+
+class ProductImageSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+    altText = serializers.CharField(source="alt_text", read_only=True)
+    isPrimary = serializers.BooleanField(source="is_primary", read_only=True)
+    sortOrder = serializers.IntegerField(source="sort_order", read_only=True)
+
+    class Meta:
+        model = ProductImage
+        fields = ["id", "url", "altText", "isPrimary", "sortOrder"]
+
+    def get_url(self, obj):
+        return _build_media_url(self, obj.image)
 
 
 class ModifierOptionSerializer(serializers.ModelSerializer):
@@ -7,12 +29,14 @@ class ModifierOptionSerializer(serializers.ModelSerializer):
     priceCents = serializers.IntegerField(source="price_cents", read_only=True)
     isAvailable = serializers.BooleanField(source="is_available", read_only=True)
     formattedPrice = serializers.SerializerMethodField()
+    imageUrl = serializers.SerializerMethodField()
 
     class Meta:
         model = ModifierOption
         fields = [
             "id",
             "name",
+            "imageUrl",
             "priceCents",
             "priceAdjustment",
             "formattedPrice",
@@ -24,6 +48,9 @@ class ModifierOptionSerializer(serializers.ModelSerializer):
         if obj.price_cents > 0:
             return f"+${obj.price_adjustment:.2f}"
         return "$0.00"
+
+    def get_imageUrl(self, obj):
+        return _build_media_url(self, obj.image)
 
 
 class ModifierGroupSerializer(serializers.ModelSerializer):
@@ -48,9 +75,8 @@ class ModifierGroupSerializer(serializers.ModelSerializer):
         ]
 
     def get_options(self, obj):
-        # By default only return active options unless staff requested
         options = obj.options.filter(is_available=True)
-        return ModifierOptionSerializer(options, many=True).data
+        return ModifierOptionSerializer(options, many=True, context=self.context).data
 
 
 class ProductSerializer(serializers.ModelSerializer):
@@ -60,6 +86,8 @@ class ProductSerializer(serializers.ModelSerializer):
     categorySlug = serializers.CharField(source="category.slug", read_only=True)
     categoryName = serializers.CharField(source="category.name", read_only=True)
     subCategory = serializers.CharField(source="sub_category", read_only=True)
+    img = serializers.SerializerMethodField()
+    images = ProductImageSerializer(many=True, read_only=True)
     isInStock = serializers.BooleanField(source="is_in_stock", read_only=True)
     isPopular = serializers.BooleanField(source="is_popular", read_only=True)
     isHalalCertified = serializers.BooleanField(source="is_halal_certified", read_only=True)
@@ -80,6 +108,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "numericPrice",
             "price_cents",
             "img",
+            "images",
             "isInStock",
             "isPopular",
             "isHalalCertified",
@@ -87,12 +116,28 @@ class ProductSerializer(serializers.ModelSerializer):
             "modifierGroups",
         ]
 
+    def get_img(self, obj):
+        if obj.image:
+            return _build_media_url(self, obj.image)
+        primary = obj.images.filter(is_primary=True).first() or obj.images.first()
+        if primary and primary.image:
+            return _build_media_url(self, primary.image)
+        return obj.img or ""
+
 
 class CategorySerializer(serializers.ModelSerializer):
     itemCount = serializers.IntegerField(source="item_count", read_only=True)
     id = serializers.CharField(source="slug", read_only=True)
     sortOrder = serializers.IntegerField(source="sort_order", read_only=True)
+    icon = serializers.SerializerMethodField()
+    imageUrl = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
-        fields = ["id", "slug", "name", "icon", "description", "sortOrder", "itemCount"]
+        fields = ["id", "slug", "name", "icon", "imageUrl", "description", "sortOrder", "itemCount"]
+
+    def get_icon(self, obj):
+        return _build_media_url(self, obj.image, obj.icon)
+
+    def get_imageUrl(self, obj):
+        return _build_media_url(self, obj.image, obj.icon)

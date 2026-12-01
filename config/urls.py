@@ -1,5 +1,7 @@
 from django.contrib import admin
 from django.urls import path, include
+from django.conf import settings
+from django.conf.urls.static import static
 from rest_framework.response import Response
 from rest_framework.decorators import api_view
 from authentication.views import SavedAddressListCreateView, SavedAddressDetailView
@@ -42,3 +44,6 @@ urlpatterns = [
     path("api/v1/addresses/", SavedAddressListCreateView.as_view(), name="direct-address-list-v1"),
     path("api/v1/addresses/<int:pk>/", SavedAddressDetailView.as_view(), name="direct-address-detail-v1"),
 ]
+
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

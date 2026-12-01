@@ -30,7 +30,9 @@ class ProductListView(generics.ListAPIView):
     permission_classes = [AllowAny]
 
     def get_queryset(self):
-        queryset = Product.objects.select_related("category").prefetch_related("modifier_groups__options")
+        queryset = Product.objects.select_related("category").prefetch_related(
+            "images", "modifier_groups__options"
+        )
         
         # 86-list filtering: default to in-stock items unless client explicitly requests all
         include_all = self.request.query_params.get("include_all", "false").lower() == "true"
@@ -57,7 +59,9 @@ class ProductDetailView(generics.RetrieveAPIView):
     permission_classes = [AllowAny]
 
     def get_object(self):
-        queryset = Product.objects.select_related("category").prefetch_related("modifier_groups__options")
+        queryset = Product.objects.select_related("category").prefetch_related(
+            "images", "modifier_groups__options"
+        )
         lookup = self.kwargs.get("lookup")
         if lookup.isdigit():
             return get_object_or_404(queryset, pk=int(lookup))
