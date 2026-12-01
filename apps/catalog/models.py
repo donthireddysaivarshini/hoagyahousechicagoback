@@ -20,6 +20,7 @@ class Category(models.Model):
     description = models.TextField(blank=True)
     sort_order = models.IntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    show_on_menu = models.BooleanField(default=True, help_text="Show this category on the Menu page sidebar")
     clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
 
     class Meta:

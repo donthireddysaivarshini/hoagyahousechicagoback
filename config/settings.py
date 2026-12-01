@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     'cart',
     'orders',
     'payments',
+    'content',
 ]
 
 SITE_ID = 1

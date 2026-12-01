@@ -5,14 +5,14 @@ from catalog.models import Category, Product, ProductImage, ModifierGroup, Modif
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display = ("image_preview", "name", "slug", "sort_order", "is_active", "item_count_display")
+    list_display = ("image_preview", "name", "slug", "sort_order", "is_active", "show_on_menu", "item_count_display")
     list_display_links = ("image_preview", "name")
-    list_editable = ("sort_order", "is_active")
+    list_editable = ("sort_order", "is_active", "show_on_menu")
     search_fields = ("name", "slug", "description")
     prepopulated_fields = {"slug": ("name",)}
     readonly_fields = ("image_preview",)
     exclude = ("clover_id",)
-    fields = ("name", "slug", "image", "image_preview", "icon", "description", "sort_order", "is_active")
+    fields = ("name", "slug", "image", "image_preview", "icon", "description", "sort_order", "is_active", "show_on_menu")
 
     def image_preview(self, obj):
         if obj.image:

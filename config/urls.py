@@ -25,6 +25,9 @@ urlpatterns = [
     # Both /api/ and /api/v1/ supported for frontend compatibility
     path("api/catalog/", include("catalog.urls")),
     path("api/v1/catalog/", include("catalog.urls")),
+
+    path("api/content/", include("content.urls")),
+    path("api/v1/content/", include("content.urls")),
     
     path("api/cart/", include("cart.urls")),
     path("api/v1/cart/", include("cart.urls")),

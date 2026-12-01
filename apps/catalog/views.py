@@ -9,9 +9,9 @@ from catalog.serializers import CategorySerializer, ProductSerializer
 
 class CategoryListView(generics.ListAPIView):
     """
-    Returns all active categories sorted by sort_order.
+    Returns all active menu categories sorted by sort_order (strictly preserved 7 categories).
     """
-    queryset = Category.objects.filter(is_active=True).order_by("sort_order", "name")
+    queryset = Category.objects.filter(is_active=True, show_on_menu=True).order_by("sort_order", "name")
     serializer_class = CategorySerializer
     pagination_class = None
     permission_classes = [AllowAny]
@@ -42,6 +42,12 @@ class ProductListView(generics.ListAPIView):
         cat_slug = self.request.query_params.get("category")
         if cat_slug and cat_slug != "all":
             queryset = queryset.filter(category__slug=cat_slug)
+
+        sub_cat = self.request.query_params.get("sub_category")
+        if sub_cat:
+            sub_list = [s.strip() for s in sub_cat.split(",") if s.strip()]
+            if sub_list:
+                queryset = queryset.filter(sub_category__in=sub_list)
 
         is_popular = self.request.query_params.get("popular")
         if is_popular and is_popular.lower() == "true":
