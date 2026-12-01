@@ -6,8 +6,24 @@ from orders.models import ApplicationOrder, ApplicationOrderItem
 class OrderItemInline(admin.TabularInline):
     model = ApplicationOrderItem
     extra = 0
-    fields = ("item_name", "quantity", "unit_price_cents", "modifiers_summary", "line_total_cents")
-    readonly_fields = ("item_name", "quantity", "unit_price_cents", "modifiers_summary", "line_total_cents")
+    fields = (
+        "item_name",
+        "variant_name_snapshot",
+        "quantity",
+        "base_price_cents_snapshot",
+        "unit_price_cents",
+        "modifiers_summary",
+        "line_total_cents",
+    )
+    readonly_fields = (
+        "item_name",
+        "variant_name_snapshot",
+        "quantity",
+        "base_price_cents_snapshot",
+        "unit_price_cents",
+        "modifiers_summary",
+        "line_total_cents",
+    )
 
     def has_add_permission(self, request, obj=None):
         return False

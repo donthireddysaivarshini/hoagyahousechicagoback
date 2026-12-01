@@ -1,13 +1,30 @@
 from rest_framework import serializers
-from orders.models import ApplicationOrder, ApplicationOrderItem
+from orders.models import (
+    ApplicationOrder,
+    ApplicationOrderItem,
+    ApplicationOrderItemModifier,
+)
+
+
+class OrderItemModifierSerializer(serializers.ModelSerializer):
+    groupName = serializers.CharField(source="group_name_snapshot", read_only=True)
+    optionName = serializers.CharField(source="option_name_snapshot", read_only=True)
+    priceCents = serializers.IntegerField(source="price_cents_snapshot", read_only=True)
+
+    class Meta:
+        model = ApplicationOrderItemModifier
+        fields = ["id", "groupName", "optionName", "priceCents"]
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
     name = serializers.CharField(source="item_name", read_only=True)
+    variantName = serializers.CharField(source="variant_name_snapshot", read_only=True)
+    basePriceCents = serializers.IntegerField(source="base_price_cents_snapshot", read_only=True)
     price = serializers.SerializerMethodField()
     numericPrice = serializers.SerializerMethodField()
     img = serializers.CharField(source="product_img", read_only=True)
     selectedOptions = serializers.SerializerMethodField()
+    modifierSnapshots = OrderItemModifierSerializer(source="modifier_snapshots", many=True, read_only=True)
     unit_price = serializers.SerializerMethodField()
     line_total = serializers.SerializerMethodField()
 
@@ -17,11 +34,14 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "item_name",
+            "variantName",
+            "basePriceCents",
             "price",
             "numericPrice",
             "quantity",
             "img",
             "selectedOptions",
+            "modifierSnapshots",
             "modifiers_summary",
             "unit_price",
             "line_total",

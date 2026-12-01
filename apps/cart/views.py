@@ -5,7 +5,11 @@ from rest_framework.permissions import AllowAny
 from django.conf import settings
 from cart.models import Coupon
 from cart.services.pricing import PricingEngine
-from orders.models import ApplicationOrder, ApplicationOrderItem
+from orders.models import (
+    ApplicationOrder,
+    ApplicationOrderItem,
+    ApplicationOrderItemModifier,
+)
 
 
 class CartCalculateView(APIView):
@@ -31,6 +35,19 @@ class CartCalculateView(APIView):
             coupon_code=coupon_code,
             tip_amount=tip_amount,
         )
+
+        # If validation errors or delivery out-of-zone exist, reject cleanly
+        if calc.get("validationErrors"):
+            return Response(
+                {
+                    "valid": False,
+                    "errorCode": "INVALID_MODIFIER_OR_ITEM",
+                    "message": calc["validationErrors"][0],
+                    "errors": calc["validationErrors"],
+                    "breakdown": calc,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # If delivery address exceeds 3 miles, reject with OUT_OF_DELIVERY_ZONE error
         if calc["fulfillmentType"] == "DELIVERY" and not calc["deliveryEligible"]:
@@ -124,7 +141,8 @@ class CreateCheckoutOrderView(APIView):
         )
 
         if not calc["valid"]:
-            msg = calc["deliveryMessage"] or "Order items or delivery address could not be validated."
+            errs = calc.get("validationErrors") or []
+            msg = errs[0] if errs else (calc["deliveryMessage"] or "Order items or delivery address could not be validated.")
             return Response({"error": msg, "details": calc}, status=status.HTTP_400_BAD_REQUEST)
 
         # Format delivery address text string for order record
@@ -141,7 +159,15 @@ class CreateCheckoutOrderView(APIView):
         elif isinstance(delivery_address, str):
             formatted_address = delivery_address
 
-        cents = calc["cents"]
+        summary = calc["summary"]
+        cents = {
+            "subtotalCents": summary["subtotalCents"],
+            "discountCents": summary["discountCents"],
+            "taxCents": summary["taxCents"],
+            "deliveryFeeCents": summary["deliveryFeeCents"],
+            "tipCents": summary["tipCents"],
+            "grandTotalCents": summary["grandTotalCents"],
+        }
 
         order = ApplicationOrder.objects.create(
             user=request.user if request.user.is_authenticated else None,
@@ -155,24 +181,39 @@ class CreateCheckoutOrderView(APIView):
             tax_cents=cents["taxCents"],
             delivery_fee_cents=cents["deliveryFeeCents"],
             discount_cents=cents["discountCents"],
+            tip_cents=cents["tipCents"],
             total_cents=cents["grandTotalCents"],
             order_notes=order_notes,
-            status="PENDING_PAYMENT",
+            status="RECEIVED",
             payment_status="UNPAID",
         )
 
-        # Create Order Items with snapshots
+        # Create Order Items & Immutable Modifier Snapshots
         for item in calc["items"]:
-            mod_names = ", ".join(m["name"] for m in item["modifiers"])
-            ApplicationOrderItem.objects.create(
+            mod_names = ", ".join(
+                f"{m['groupName']}: {m['name']}" if m.get("groupName") else m["name"]
+                for m in item["modifiers"]
+            )
+            order_item = ApplicationOrderItem.objects.create(
                 order=order,
                 product_id=item["productId"],
                 item_name=item["name"],
+                variant_id_snapshot=item.get("variantId"),
+                variant_name_snapshot=item.get("variantName", ""),
+                base_price_cents_snapshot=item["basePriceCents"],
                 unit_price_cents=item["unitPriceCents"],
                 quantity=item["quantity"],
                 modifiers_summary=mod_names,
                 line_total_cents=item["lineTotalCents"],
             )
+            for mod in item["modifiers"]:
+                ApplicationOrderItemModifier.objects.create(
+                    order_item=order_item,
+                    modifier_option_id=mod["id"],
+                    group_name_snapshot=mod.get("groupName", ""),
+                    option_name_snapshot=mod["name"],
+                    price_cents_snapshot=mod["priceCents"],
+                )
 
         return Response({
             "orderId": order.id,

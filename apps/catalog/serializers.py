@@ -1,5 +1,12 @@
 from rest_framework import serializers
-from catalog.models import Category, Product, ProductImage, ModifierGroup, ModifierOption
+from catalog.models import (
+    Category,
+    Product,
+    ProductImage,
+    ProductVariant,
+    ModifierGroup,
+    ModifierOption,
+)
 
 
 def _build_media_url(serializer, image_field, legacy_path=""):
@@ -24,9 +31,32 @@ class ProductImageSerializer(serializers.ModelSerializer):
         return _build_media_url(self, obj.image)
 
 
+class ProductVariantSerializer(serializers.ModelSerializer):
+    priceCents = serializers.IntegerField(source="price_cents", read_only=True)
+    numericPrice = serializers.FloatField(source="numeric_price", read_only=True)
+    formattedPrice = serializers.CharField(source="formatted_price", read_only=True)
+    isDefault = serializers.BooleanField(source="is_default", read_only=True)
+    isAvailable = serializers.BooleanField(source="is_available", read_only=True)
+    sortOrder = serializers.IntegerField(source="sort_order", read_only=True)
+
+    class Meta:
+        model = ProductVariant
+        fields = [
+            "id",
+            "name",
+            "priceCents",
+            "numericPrice",
+            "formattedPrice",
+            "isDefault",
+            "isAvailable",
+            "sortOrder",
+        ]
+
+
 class ModifierOptionSerializer(serializers.ModelSerializer):
     priceAdjustment = serializers.FloatField(source="price_adjustment", read_only=True)
     priceCents = serializers.IntegerField(source="price_cents", read_only=True)
+    isDefault = serializers.BooleanField(source="is_default", read_only=True)
     isAvailable = serializers.BooleanField(source="is_available", read_only=True)
     formattedPrice = serializers.SerializerMethodField()
     imageUrl = serializers.SerializerMethodField()
@@ -40,6 +70,7 @@ class ModifierOptionSerializer(serializers.ModelSerializer):
             "priceCents",
             "priceAdjustment",
             "formattedPrice",
+            "isDefault",
             "isAvailable",
             "sort_order",
         ]
@@ -55,9 +86,9 @@ class ModifierOptionSerializer(serializers.ModelSerializer):
 
 class ModifierGroupSerializer(serializers.ModelSerializer):
     selectionType = serializers.CharField(source="selection_type", read_only=True)
-    isRequired = serializers.BooleanField(source="is_required", read_only=True)
-    minRequired = serializers.IntegerField(source="min_required", read_only=True)
-    maxAllowed = serializers.IntegerField(source="max_allowed", read_only=True)
+    isRequired = serializers.SerializerMethodField()
+    minRequired = serializers.SerializerMethodField()
+    maxAllowed = serializers.SerializerMethodField()
     options = serializers.SerializerMethodField()
 
     class Meta:
@@ -74,8 +105,31 @@ class ModifierGroupSerializer(serializers.ModelSerializer):
             "options",
         ]
 
+    def _get_setting(self, obj):
+        settings_map = self.context.get("product_modifier_settings", {})
+        return settings_map.get(obj.id)
+
+    def get_isRequired(self, obj):
+        setting = self._get_setting(obj)
+        if setting and setting.override_is_required is not None:
+            return setting.override_is_required
+        return obj.is_required
+
+    def get_minRequired(self, obj):
+        setting = self._get_setting(obj)
+        if setting and setting.override_min_required is not None:
+            return setting.override_min_required
+        return obj.min_required
+
+    def get_maxAllowed(self, obj):
+        setting = self._get_setting(obj)
+        if setting and setting.override_max_allowed is not None:
+            return setting.override_max_allowed
+        return obj.max_allowed
+
     def get_options(self, obj):
-        options = obj.options.filter(is_available=True)
+        # Return all options ordered cleanly; unavailable ones carry isAvailable=False so UI can disable them
+        options = obj.options.all()
         return ModifierOptionSerializer(options, many=True, context=self.context).data
 
 
@@ -86,12 +140,18 @@ class ProductSerializer(serializers.ModelSerializer):
     categorySlug = serializers.CharField(source="category.slug", read_only=True)
     categoryName = serializers.CharField(source="category.name", read_only=True)
     subCategory = serializers.CharField(source="sub_category", read_only=True)
+    shortDescription = serializers.SerializerMethodField()
+    description = serializers.SerializerMethodField()
+    highlights = serializers.JSONField(read_only=True)
+    dietaryNotes = serializers.CharField(source="dietary_notes", read_only=True)
+    prepTimeMinutes = serializers.IntegerField(source="prep_time_minutes", read_only=True)
     img = serializers.SerializerMethodField()
     images = ProductImageSerializer(many=True, read_only=True)
+    variants = ProductVariantSerializer(many=True, read_only=True)
     isInStock = serializers.BooleanField(source="is_in_stock", read_only=True)
     isPopular = serializers.BooleanField(source="is_popular", read_only=True)
     isHalalCertified = serializers.BooleanField(source="is_halal_certified", read_only=True)
-    modifierGroups = ModifierGroupSerializer(source="modifier_groups", many=True, read_only=True)
+    modifierGroups = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -103,18 +163,31 @@ class ProductSerializer(serializers.ModelSerializer):
             "categorySlug",
             "categoryName",
             "subCategory",
+            "shortDescription",
             "details",
+            "description",
+            "highlights",
+            "ingredients",
+            "dietaryNotes",
+            "prepTimeMinutes",
             "price",
             "numericPrice",
             "price_cents",
             "img",
             "images",
+            "variants",
             "isInStock",
             "isPopular",
             "isHalalCertified",
             "sort_order",
             "modifierGroups",
         ]
+
+    def get_shortDescription(self, obj):
+        return obj.short_description or obj.details or ""
+
+    def get_description(self, obj):
+        return obj.description or obj.details or ""
 
     def get_img(self, obj):
         if obj.image:
@@ -123,6 +196,20 @@ class ProductSerializer(serializers.ModelSerializer):
         if primary and primary.image:
             return _build_media_url(self, primary.image)
         return obj.img or ""
+
+    def get_modifierGroups(self, obj):
+        settings_qs = list(obj.modifier_settings.select_related("modifier_group").all())
+        settings_map = {s.modifier_group_id: s for s in settings_qs}
+        groups = list(obj.modifier_groups.prefetch_related("options").all())
+        groups.sort(
+            key=lambda g: (
+                settings_map[g.id].display_order if g.id in settings_map else 999,
+                g.sort_order,
+                g.id,
+            )
+        )
+        ctx = {**self.context, "product_modifier_settings": settings_map}
+        return ModifierGroupSerializer(groups, many=True, context=ctx).data
 
 
 class CategorySerializer(serializers.ModelSerializer):

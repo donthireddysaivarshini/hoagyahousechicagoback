@@ -174,3 +174,40 @@ class OrderAPITests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("ticket", response.data)
         self.assertIn("HOAGY HOUSE CHICAGO", response.data["ticket"])
+
+    def test_immutable_order_modifier_snapshots_survive_menu_price_changes(self):
+        from catalog.models import Category, Product, ProductVariant, ModifierGroup, ModifierOption
+        cat = Category.objects.create(name="Hot Sandwiches Test", slug="hot-sandwiches-test")
+        prod = Product.objects.create(category=cat, name="Hoagy Beef Snap", price_cents=999)
+        var = ProductVariant.objects.create(product=prod, name="12 Inch", price_cents=1499, is_default=False)
+        grp = ModifierGroup.objects.create(name="Choice of Bread", selection_type="SINGLE")
+        opt = ModifierOption.objects.create(modifier_group=grp, name="Garlic Brioche", price_cents=75)
+
+        res = self.client.post("/api/cart/checkout-order/", {
+            "customer_name": "Snapshot Tester",
+            "customer_email": "snap@test.com",
+            "customer_phone": "773-555-7777",
+            "fulfillment_type": "PICKUP",
+            "items": [{
+                "productId": prod.id,
+                "variantId": var.id,
+                "modifier_ids": [opt.id],
+                "quantity": 1,
+            }],
+        }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        order_num = res.data["orderNumber"]
+
+        # Mutate prices & delete option afterwards
+        var.price_cents = 2199
+        var.save()
+        opt.delete()
+
+        # Verify historical order & modifier snapshots stayed immutable
+        hist = self.client.get(f"/api/orders/{order_num}/")
+        self.assertEqual(hist.status_code, status.HTTP_200_OK)
+        item = hist.data["items"][0]
+        self.assertEqual(item["variantName"], "12 Inch")
+        self.assertEqual(item["basePriceCents"], 1499)
+        self.assertEqual(item["modifierSnapshots"][0]["optionName"], "Garlic Brioche")
+        self.assertEqual(item["modifierSnapshots"][0]["priceCents"], 75)

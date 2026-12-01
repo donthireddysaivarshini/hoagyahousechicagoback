@@ -31,7 +31,10 @@ class ProductListView(generics.ListAPIView):
 
     def get_queryset(self):
         queryset = Product.objects.select_related("category").prefetch_related(
-            "images", "modifier_groups__options"
+            "images",
+            "variants",
+            "modifier_settings__modifier_group",
+            "modifier_groups__options",
         )
         
         # 86-list filtering: default to in-stock items unless client explicitly requests all
@@ -66,7 +69,10 @@ class ProductDetailView(generics.RetrieveAPIView):
 
     def get_object(self):
         queryset = Product.objects.select_related("category").prefetch_related(
-            "images", "modifier_groups__options"
+            "images",
+            "variants",
+            "modifier_settings__modifier_group",
+            "modifier_groups__options",
         )
         lookup = self.kwargs.get("lookup")
         if lookup.isdigit():

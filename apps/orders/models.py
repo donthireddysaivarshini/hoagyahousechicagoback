@@ -209,6 +209,9 @@ class ApplicationOrderItem(models.Model):
     order = models.ForeignKey(ApplicationOrder, related_name="items", on_delete=models.CASCADE)
     product = models.ForeignKey(Product, null=True, on_delete=models.SET_NULL)
     item_name = models.CharField(max_length=255)
+    variant_id_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    variant_name_snapshot = models.CharField(max_length=128, blank=True)
+    base_price_cents_snapshot = models.PositiveIntegerField(default=0)
     unit_price_cents = models.PositiveIntegerField(default=0)
     quantity = models.PositiveIntegerField(default=1)
     modifiers_summary = models.TextField(blank=True)
@@ -216,4 +219,31 @@ class ApplicationOrderItem(models.Model):
     product_img = models.CharField(max_length=500, blank=True)
 
     def __str__(self):
-        return f"{self.quantity}x {self.item_name} (${self.line_total_cents / 100:.2f})"
+        var = f" ({self.variant_name_snapshot})" if self.variant_name_snapshot else ""
+        return f"{self.quantity}x {self.item_name}{var} (${self.line_total_cents / 100:.2f})"
+
+
+class ApplicationOrderItemModifier(models.Model):
+    """
+    Immutable price & label snapshot of each selected modifier on a historical order item.
+    Guarantees order totals and receipts never mutate when menu prices change later.
+    """
+    order_item = models.ForeignKey(
+        ApplicationOrderItem,
+        related_name="modifier_snapshots",
+        on_delete=models.CASCADE
+    )
+    modifier_option = models.ForeignKey(
+        "catalog.ModifierOption",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    group_name_snapshot = models.CharField(max_length=128)
+    option_name_snapshot = models.CharField(max_length=128)
+    price_cents_snapshot = models.PositiveIntegerField(default=0)
+
+    def __str__(self):
+        if self.price_cents_snapshot > 0:
+            return f"{self.group_name_snapshot}: {self.option_name_snapshot} (+${self.price_cents_snapshot / 100:.2f})"
+        return f"{self.group_name_snapshot}: {self.option_name_snapshot}"

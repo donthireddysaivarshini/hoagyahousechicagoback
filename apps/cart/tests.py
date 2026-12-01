@@ -228,3 +228,45 @@ class CartAPITests(TestCase):
         }, format="json")
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data["summary"]["subtotalCents"], self.product.price_cents + 75)
+
+    def test_variant_pricing_required_min_max_and_unavailable_modifier(self):
+        from catalog.models import ProductVariant, ModifierGroup, ModifierOption, ProductModifierSetting
+        v_12 = ProductVariant.objects.create(product=self.product, name="12 Inch", price_cents=1499)
+        grp = ModifierGroup.objects.create(
+            name="Protein",
+            selection_type="SINGLE",
+            is_required=True,
+            min_required=1,
+            max_allowed=1,
+        )
+        opt_ok = ModifierOption.objects.create(modifier_group=grp, name="Grilled Chicken", price_cents=0, is_available=True)
+        opt_86 = ModifierOption.objects.create(modifier_group=grp, name="Sold Out Beef", price_cents=100, is_available=False)
+        ProductModifierSetting.objects.create(product=self.product, modifier_group=grp)
+
+        # Missing required modifier rejected when validateModifiers=True
+        res_missing = self.client.post("/api/cart/calculate/", {
+            "items": [{"productId": self.product.id, "variantId": v_12.id, "quantity": 1, "validateModifiers": True}],
+            "fulfillmentType": "PICKUP",
+        }, format="json")
+        self.assertEqual(res_missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_missing.data["errorCode"], "INVALID_MODIFIER_OR_ITEM")
+
+        # Unavailable modifier rejected cleanly
+        res_86 = self.client.post("/api/cart/calculate/", {
+            "items": [{"productId": self.product.id, "variantId": v_12.id, "modifier_ids": [opt_86.id], "quantity": 1}],
+            "fulfillmentType": "PICKUP",
+        }, format="json")
+        self.assertEqual(res_86.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Valid 12-inch variant + available required modifier charges exact $14.99
+        res_ok = self.client.post("/api/cart/calculate/", {
+            "items": [{
+                "productId": self.product.id,
+                "variantId": v_12.id,
+                "selectedModifierOptionIds": [opt_ok.id],
+                "quantity": 1,
+            }],
+            "fulfillmentType": "PICKUP",
+        }, format="json")
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ok.data["summary"]["subtotalCents"], 1499)

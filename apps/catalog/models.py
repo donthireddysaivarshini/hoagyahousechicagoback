@@ -43,7 +43,13 @@ class Product(models.Model):
     name = models.CharField(max_length=255, db_index=True)
     slug = models.SlugField(max_length=255, unique=True, blank=True, null=True, db_index=True)
     sub_category = models.CharField(max_length=128, blank=True, help_text="e.g. Signature Hoagies, Crispy Wings")
-    details = models.TextField(blank=True, help_text="Ingredients and culinary description")
+    short_description = models.CharField(max_length=255, blank=True, help_text="Card subtitle e.g. 'Regular / 12 inch' or '3 pieces'")
+    details = models.TextField(blank=True, help_text="Legacy details field")
+    description = models.TextField(blank=True, help_text="Full culinary description displayed on product detail")
+    highlights = models.JSONField(default=list, blank=True, help_text='Bullet highlights JSON list e.g. ["100% Halal Beef", "Made to order"]')
+    ingredients = models.TextField(blank=True, help_text="Comma-separated or narrative ingredients list")
+    dietary_notes = models.CharField(max_length=255, blank=True, default="100% Beef & Turkey — No Pork")
+    prep_time_minutes = models.PositiveSmallIntegerField(default=15)
     price_cents = models.PositiveIntegerField(default=0, help_text="Base price in cents (e.g. 1199 = $11.99)")
     price_str = models.CharField(max_length=32, blank=True, help_text="Display string, e.g. $11.99")
     img = models.CharField(max_length=255, blank=True, help_text="Legacy image path fallback")
@@ -132,6 +138,7 @@ class ModifierOption(models.Model):
         help_text="Optional modifier thumbnail (JPG/PNG/WEBP, max 5MB)"
     )
     price_cents = models.PositiveIntegerField(default=0, help_text="Additional price in cents (e.g. 75 = +$0.75)")
+    is_default = models.BooleanField(default=False, help_text="Pre-selected default option when modal opens")
     is_available = models.BooleanField(default=True, help_text="86-toggle for specific ingredient/modifier")
     sort_order = models.IntegerField(default=0)
     clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
@@ -177,3 +184,70 @@ class ProductImage(models.Model):
 
     def __str__(self):
         return f"{self.product.name} Image #{self.id or 'New'}"
+
+
+class ProductVariant(models.Model):
+    """
+    Product-specific size, piece-count, or volume variant with its own exact base price
+    (e.g. Regular $9.99 vs 12 Inch $14.99, or 2 PC / 3 PC / 4 PC).
+    """
+    product = models.ForeignKey(Product, related_name="variants", on_delete=models.CASCADE)
+    name = models.CharField(max_length=64, help_text="e.g. Regular, 12 Inch, 3 Pieces, 32 oz")
+    price_cents = models.PositiveIntegerField(help_text="Exact variant price in cents")
+    is_default = models.BooleanField(default=False)
+    is_available = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort_order", "price_cents", "id"]
+        unique_together = ("product", "name")
+        verbose_name = "Product Size / Variant"
+        verbose_name_plural = "Product Sizes / Variants"
+
+    def save(self, *args, **kwargs):
+        if self.is_default:
+            ProductVariant.objects.filter(product=self.product, is_default=True).exclude(pk=self.pk).update(is_default=False)
+        super().save(*args, **kwargs)
+
+    @property
+    def numeric_price(self):
+        return round(self.price_cents / 100.0, 2)
+
+    @property
+    def formatted_price(self):
+        return f"${self.numeric_price:.2f}"
+
+    def __str__(self):
+        return f"{self.product.name} — {self.name} ({self.formatted_price})"
+
+
+class ProductModifierSetting(models.Model):
+    """
+    Per-product attachment & rule configuration for reusable ModifierGroups.
+    Allows ordering groups per product and overriding required/min/max constraints.
+    """
+    product = models.ForeignKey(Product, related_name="modifier_settings", on_delete=models.CASCADE)
+    modifier_group = models.ForeignKey(ModifierGroup, related_name="product_settings", on_delete=models.CASCADE)
+    display_order = models.PositiveIntegerField(default=0)
+    override_is_required = models.BooleanField(null=True, blank=True, help_text="Leave blank to inherit group's default")
+    override_min_required = models.PositiveSmallIntegerField(null=True, blank=True)
+    override_max_allowed = models.PositiveSmallIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["display_order", "modifier_group__sort_order", "id"]
+        unique_together = ("product", "modifier_group")
+        verbose_name = "Product Modifier Configuration"
+        verbose_name_plural = "Product Modifier Configurations"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # Keep M2M synced seamlessly
+        if not self.modifier_group.products.filter(pk=self.product.pk).exists():
+            self.modifier_group.products.add(self.product)
+
+    def delete(self, *args, **kwargs):
+        self.modifier_group.products.remove(self.product)
+        super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.product.name} -> {self.modifier_group.name}"

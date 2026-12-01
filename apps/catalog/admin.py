@@ -1,6 +1,14 @@
 from django.contrib import admin
 from django.utils.html import format_html
-from catalog.models import Category, Product, ProductImage, ModifierGroup, ModifierOption
+from catalog.models import (
+    Category,
+    Product,
+    ProductImage,
+    ProductVariant,
+    ProductModifierSetting,
+    ModifierGroup,
+    ModifierOption,
+)
 
 
 @admin.register(Category)
@@ -47,6 +55,24 @@ class ProductImageInline(admin.TabularInline):
     image_preview.short_description = "Preview"
 
 
+class ProductVariantInline(admin.TabularInline):
+    model = ProductVariant
+    extra = 1
+    fields = ("name", "price_cents", "is_default", "is_available", "sort_order")
+
+
+class ProductModifierSettingInline(admin.TabularInline):
+    model = ProductModifierSetting
+    extra = 1
+    fields = (
+        "modifier_group",
+        "display_order",
+        "override_is_required",
+        "override_min_required",
+        "override_max_allowed",
+    )
+
+
 @admin.register(Product)
 class ProductAdmin(admin.ModelAdmin):
     list_display = (
@@ -55,6 +81,7 @@ class ProductAdmin(admin.ModelAdmin):
         "category",
         "sub_category",
         "formatted_price",
+        "variant_count",
         "is_in_stock",
         "is_popular",
         "is_halal_certified",
@@ -64,16 +91,19 @@ class ProductAdmin(admin.ModelAdmin):
     # The 86-list instant toggle directly on the list view!
     list_editable = ("is_in_stock", "is_popular", "sort_order")
     list_filter = ("category", "is_in_stock", "is_popular", "is_halal_certified")
-    search_fields = ("name", "details", "sub_category")
+    search_fields = ("name", "short_description", "description", "details", "sub_category")
     prepopulated_fields = {"slug": ("name",)}
     readonly_fields = ("image_preview",)
     exclude = ("clover_id",)
-    inlines = [ProductImageInline]
+    inlines = [ProductVariantInline, ProductModifierSettingInline, ProductImageInline]
     actions = ["mark_as_86_out_of_stock", "mark_as_in_stock"]
 
     fieldsets = (
         ("Core Identity", {
-            "fields": ("category", "name", "slug", "sub_category", "details")
+            "fields": ("category", "name", "slug", "sub_category", "prep_time_minutes")
+        }),
+        ("Structured Culinary Copy", {
+            "fields": ("short_description", "description", "highlights", "ingredients", "dietary_notes", "details")
         }),
         ("Media & Upload", {
             "fields": ("image", "image_preview", "img")
@@ -82,6 +112,11 @@ class ProductAdmin(admin.ModelAdmin):
             "fields": ("price_cents", "price_str", "is_in_stock", "is_popular", "is_halal_certified", "sort_order")
         }),
     )
+
+    def variant_count(self, obj):
+        cnt = obj.variants.count()
+        return f"{cnt} sizes" if cnt > 0 else "Single"
+    variant_count.short_description = "Sizes"
 
     def image_preview(self, obj):
         if obj.image:
