@@ -10,9 +10,10 @@ def get_order_by_lookup(lookup):
     """
     Finds order by numeric primary key or order_number string (e.g. HH-2611-8F92).
     """
+    qs = ApplicationOrder.objects.prefetch_related("items__modifier_snapshots", "payments")
     if str(lookup).isdigit():
-        return ApplicationOrder.objects.filter(id=int(lookup)).prefetch_related("items").first()
-    return ApplicationOrder.objects.filter(order_number__iexact=lookup).prefetch_related("items").first()
+        return qs.filter(id=int(lookup)).first()
+    return qs.filter(order_number__iexact=lookup).first()
 
 
 class OrderDetailView(APIView):
@@ -38,9 +39,11 @@ class OrderHistoryView(APIView):
         if request.user.is_authenticated:
             orders = ApplicationOrder.objects.filter(
                 models.Q(user=request.user) | models.Q(customer_email__iexact=request.user.email)
-            ).prefetch_related("items")
+            ).prefetch_related("items__modifier_snapshots", "payments")
         elif email:
-            orders = ApplicationOrder.objects.filter(customer_email__iexact=email).prefetch_related("items")
+            orders = ApplicationOrder.objects.filter(
+                customer_email__iexact=email
+            ).prefetch_related("items__modifier_snapshots", "payments")
         else:
             return Response(
                 {"error": "Please sign in or provide an email to view order history."},
@@ -56,6 +59,8 @@ class OrderStatusTransitionView(APIView):
     Kitchen staff endpoint to progress order along the finite state machine:
     RECEIVED -> CONFIRMED -> PREPARING -> READY_FOR_PICKUP / OUT_FOR_DELIVERY -> COMPLETED
     """
+    permission_classes = [permissions.IsAdminUser]
+
     def post(self, request, lookup):
         order = get_order_by_lookup(lookup)
         if not order:

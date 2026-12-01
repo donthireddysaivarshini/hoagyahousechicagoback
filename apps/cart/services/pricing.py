@@ -149,6 +149,7 @@ class PricingEngine:
             validated_items.append({
                 "productId": product.id,
                 "name": product.name,
+                "imageUrl": product.image.url if product.image else (product.img or ""),
                 "variantId": variant_obj.id if variant_obj else None,
                 "variantName": variant_name,
                 "basePriceCents": base_price_cents,

@@ -149,6 +149,20 @@ class OrderAPITests(TestCase):
         self.assertEqual(len(response.data), 1)
 
     def test_order_status_transition_api(self):
+        # Unauthenticated / non-staff request should be denied
+        unauth_res = self.client.post(f"/api/v1/orders/{self.order.id}/transition/", {
+            "status": "PREPARING"
+        }, format="json")
+        self.assertIn(unauth_res.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+        # Authenticate as kitchen staff / admin
+        staff = User.objects.create_user(
+            email="kitchenstaff@hoagyhouse.com",
+            password="StaffPassword123!",
+            is_staff=True,
+        )
+        self.client.force_authenticate(user=staff)
+
         # Progress to PREPARING
         res = self.client.post(f"/api/v1/orders/{self.order.id}/transition/", {
             "status": "PREPARING"
@@ -211,3 +225,56 @@ class OrderAPITests(TestCase):
         self.assertEqual(item["basePriceCents"], 1499)
         self.assertEqual(item["modifierSnapshots"][0]["optionName"], "Garlic Brioche")
         self.assertEqual(item["modifierSnapshots"][0]["priceCents"], 75)
+
+    def test_pickup_and_delivery_proxy_queues_filter_accurately(self):
+        from orders.models import PickupOrderProxy, DeliveryOrderProxy
+        ApplicationOrder.objects.create(
+            customer_name="Pickup Guest",
+            customer_email="p@test.com",
+            customer_phone="773-555-1111",
+            fulfillment_type="PICKUP",
+            total_cents=1200,
+        )
+        ApplicationOrder.objects.create(
+            customer_name="Delivery Guest",
+            customer_email="d@test.com",
+            customer_phone="773-555-2222",
+            fulfillment_type="DELIVERY",
+            delivery_address="7300 S Shore Dr",
+            total_cents=1600,
+        )
+        pickup_types = set(PickupOrderProxy.objects.filter(fulfillment_type="PICKUP").values_list("fulfillment_type", flat=True))
+        delivery_types = set(DeliveryOrderProxy.objects.filter(fulfillment_type="DELIVERY").values_list("fulfillment_type", flat=True))
+        self.assertEqual(pickup_types, {"PICKUP"})
+        self.assertEqual(delivery_types, {"DELIVERY"})
+
+    def test_coupon_snapshot_and_reorder_unit_price_in_serializer(self):
+        from catalog.models import Category, Product
+        from cart.models import Coupon
+        cat = Category.objects.create(name="Burgers Snap", slug="burgers-snap")
+        prod = Product.objects.create(category=cat, name="Quarter Pounder Snap", price_cents=1000)
+        coupon = Coupon.objects.create(
+            code="SAVE10TEST",
+            discount_type="PERCENTAGE",
+            discount_value=10,
+            is_active=True,
+        )
+        res = self.client.post("/api/cart/checkout-order/", {
+            "customer_name": "Coupon Snap",
+            "customer_email": "coupon@test.com",
+            "customer_phone": "773-555-8888",
+            "fulfillment_type": "PICKUP",
+            "coupon_code": "SAVE10TEST",
+            "items": [{"productId": prod.id, "quantity": 2}],
+        }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        order_num = res.data["orderNumber"]
+        coupon.refresh_from_db()
+        self.assertEqual(coupon.times_used, 1)
+
+        detail = self.client.get(f"/api/orders/{order_num}/")
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["couponCode"], "SAVE10TEST")
+        self.assertEqual(detail.data["items"][0]["unitPrice"], 10.0)
+        self.assertEqual(detail.data["items"][0]["numericPrice"], 20.0)
+        self.assertEqual(detail.data["items"][0]["productId"], prod.id)

@@ -65,6 +65,7 @@ class ApplicationOrder(models.Model):
     tax_cents = models.PositiveIntegerField(default=0, help_text="Chicago 10.25% restaurant meal tax")
     delivery_fee_cents = models.PositiveIntegerField(default=0)
     discount_cents = models.PositiveIntegerField(default=0)
+    coupon_code_snapshot = models.CharField(max_length=64, blank=True)
     tip_cents = models.PositiveIntegerField(default=0)
     total_cents = models.PositiveIntegerField(default=0)
 
@@ -191,7 +192,8 @@ class ApplicationOrder(models.Model):
             f"SUBTOTAL:                                ${self.subtotal:>6.2f}",
         ])
         if self.discount_cents > 0:
-            lines.append(f"DISCOUNT:                               -${self.discount:>6.2f}")
+            code_tag = f" ({self.coupon_code_snapshot})" if self.coupon_code_snapshot else ""
+            lines.append(f"DISCOUNT{code_tag}:                        -${self.discount:>6.2f}")
         lines.extend([
             f"TAX (10.25% Chicago):                    ${self.tax:>6.2f}",
             f"DELIVERY FEE:                            ${self.delivery_fee:>6.2f}",
@@ -247,3 +249,17 @@ class ApplicationOrderItemModifier(models.Model):
         if self.price_cents_snapshot > 0:
             return f"{self.group_name_snapshot}: {self.option_name_snapshot} (+${self.price_cents_snapshot / 100:.2f})"
         return f"{self.group_name_snapshot}: {self.option_name_snapshot}"
+
+
+class PickupOrderProxy(ApplicationOrder):
+    class Meta:
+        proxy = True
+        verbose_name = "Pickup Order"
+        verbose_name_plural = "Pickup Orders Queue"
+
+
+class DeliveryOrderProxy(ApplicationOrder):
+    class Meta:
+        proxy = True
+        verbose_name = "Delivery Order"
+        verbose_name_plural = "Delivery Orders Queue"

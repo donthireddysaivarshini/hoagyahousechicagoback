@@ -17,13 +17,17 @@ class OrderItemModifierSerializer(serializers.ModelSerializer):
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
+    productId = serializers.IntegerField(source="product_id", read_only=True)
     name = serializers.CharField(source="item_name", read_only=True)
+    variantId = serializers.IntegerField(source="variant_id_snapshot", read_only=True)
     variantName = serializers.CharField(source="variant_name_snapshot", read_only=True)
     basePriceCents = serializers.IntegerField(source="base_price_cents_snapshot", read_only=True)
     price = serializers.SerializerMethodField()
     numericPrice = serializers.SerializerMethodField()
+    unitPrice = serializers.SerializerMethodField()
     img = serializers.CharField(source="product_img", read_only=True)
     selectedOptions = serializers.SerializerMethodField()
+    modifierIds = serializers.SerializerMethodField()
     modifierSnapshots = OrderItemModifierSerializer(source="modifier_snapshots", many=True, read_only=True)
     unit_price = serializers.SerializerMethodField()
     line_total = serializers.SerializerMethodField()
@@ -32,15 +36,19 @@ class OrderItemSerializer(serializers.ModelSerializer):
         model = ApplicationOrderItem
         fields = [
             "id",
+            "productId",
             "name",
             "item_name",
+            "variantId",
             "variantName",
             "basePriceCents",
             "price",
             "numericPrice",
+            "unitPrice",
             "quantity",
             "img",
             "selectedOptions",
+            "modifierIds",
             "modifierSnapshots",
             "modifiers_summary",
             "unit_price",
@@ -53,11 +61,21 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_numericPrice(self, obj):
         return round(obj.line_total_cents / 100.0, 2)
 
+    def get_unitPrice(self, obj):
+        return round(obj.unit_price_cents / 100.0, 2)
+
     def get_unit_price(self, obj):
         return f"${obj.unit_price_cents / 100:.2f}"
 
     def get_line_total(self, obj):
         return f"${obj.line_total_cents / 100:.2f}"
+
+    def get_modifierIds(self, obj):
+        return [
+            snap.modifier_option_id
+            for snap in obj.modifier_snapshots.all()
+            if snap.modifier_option_id is not None
+        ]
 
     def get_selectedOptions(self, obj):
         if obj.modifiers_summary:
@@ -75,6 +93,8 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     deliveryAddress = serializers.CharField(source="delivery_address", read_only=True)
     orderNotes = serializers.CharField(source="order_notes", read_only=True)
     statusLabel = serializers.CharField(source="status_label", read_only=True)
+    couponCode = serializers.CharField(source="coupon_code_snapshot", read_only=True)
+    paymentSummary = serializers.SerializerMethodField()
     items = OrderItemSerializer(many=True, read_only=True)
     subtotal = serializers.FloatField(read_only=True)
     tax = serializers.FloatField(read_only=True)
@@ -107,6 +127,8 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             "status",
             "statusLabel",
             "payment_status",
+            "couponCode",
+            "paymentSummary",
             "subtotal",
             "subtotal_cents",
             "tax",
@@ -123,6 +145,18 @@ class OrderDetailSerializer(serializers.ModelSerializer):
 
     def get_timestamp(self, obj):
         return obj.created_at.strftime("%b %d, %Y, %I:%M %p")
+
+    def get_paymentSummary(self, obj):
+        attempt = obj.payments.order_by("-created_at").first()
+        if not attempt:
+            return None
+        return {
+            "chargeId": attempt.clover_charge_id or "",
+            "status": attempt.status,
+            "cardBrand": attempt.card_brand,
+            "cardLast4": attempt.card_last4,
+            "amountCents": attempt.amount_cents,
+        }
 
     def get_kot_text(self, obj):
         return obj.get_kot_ticket()

@@ -3,6 +3,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from django.conf import settings
+from django.db.models import F
 from cart.models import Coupon, Cart, CartItem
 from catalog.models import Product, ProductVariant, ModifierOption
 from cart.services.pricing import PricingEngine
@@ -170,6 +171,7 @@ class CreateCheckoutOrderView(APIView):
             "grandTotalCents": summary["grandTotalCents"],
         }
 
+        applied_coupon_code = summary.get("couponCode") or ""
         order = ApplicationOrder.objects.create(
             user=request.user if request.user.is_authenticated else None,
             customer_name=customer_name,
@@ -182,12 +184,15 @@ class CreateCheckoutOrderView(APIView):
             tax_cents=cents["taxCents"],
             delivery_fee_cents=cents["deliveryFeeCents"],
             discount_cents=cents["discountCents"],
+            coupon_code_snapshot=applied_coupon_code,
             tip_cents=cents["tipCents"],
             total_cents=cents["grandTotalCents"],
             order_notes=order_notes,
             status="RECEIVED",
             payment_status="UNPAID",
         )
+        if applied_coupon_code and cents["discountCents"] > 0:
+            Coupon.objects.filter(code=applied_coupon_code).update(times_used=F("times_used") + 1)
 
         # Create Order Items & Immutable Modifier Snapshots
         for item in calc["items"]:
@@ -206,6 +211,7 @@ class CreateCheckoutOrderView(APIView):
                 quantity=item["quantity"],
                 modifiers_summary=mod_names,
                 line_total_cents=item["lineTotalCents"],
+                product_img=item.get("imageUrl", ""),
             )
             for mod in item["modifiers"]:
                 ApplicationOrderItemModifier.objects.create(

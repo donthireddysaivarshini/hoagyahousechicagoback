@@ -274,8 +274,10 @@ JAZZMIN_SETTINGS = {
         "catalog.ModifierOption": "fas fa-pepper-hot",
         "cart.Cart": "fas fa-shopping-cart",
         "orders.ApplicationOrder": "fas fa-receipt",
+        "orders.PickupOrderProxy": "fas fa-shopping-bag",
+        "orders.DeliveryOrderProxy": "fas fa-shipping-fast",
         "orders.ApplicationOrderItem": "fas fa-utensils",
-        "payments.PaymentRecord": "fas fa-credit-card",
+        "payments.PaymentAttempt": "fas fa-credit-card",
     },
 
     "default_icon_parents": "fas fa-chevron-circle-right",

@@ -1,6 +1,13 @@
+from urllib.parse import quote_plus
 from django.contrib import admin
+from django.urls import reverse
 from django.utils.html import format_html
-from orders.models import ApplicationOrder, ApplicationOrderItem
+from orders.models import (
+    ApplicationOrder,
+    ApplicationOrderItem,
+    PickupOrderProxy,
+    DeliveryOrderProxy,
+)
 
 
 class OrderItemInline(admin.TabularInline):
@@ -34,7 +41,7 @@ class ApplicationOrderAdmin(admin.ModelAdmin):
     list_display = (
         "order_number",
         "customer_name",
-        "customer_phone",
+        "customer_call_link",
         "fulfillment_badge",
         "status_badge",
         "payment_badge",
@@ -48,12 +55,16 @@ class ApplicationOrderAdmin(admin.ModelAdmin):
         "customer_email",
         "customer_phone",
         "clover_order_id",
+        "coupon_code_snapshot",
     )
     readonly_fields = (
         "order_number",
         "created_at",
         "updated_at",
         "total_display",
+        "customer_call_link",
+        "maps_direction_link",
+        "payment_reference_display",
         "kot_ticket_display",
     )
     inlines = [OrderItemInline]
@@ -70,19 +81,21 @@ class ApplicationOrderAdmin(admin.ModelAdmin):
             "fields": ("order_number", "status", "payment_status", "created_at", "updated_at")
         }),
         ("Customer & Contact", {
-            "fields": ("customer_name", "customer_email", "customer_phone", "user")
+            "fields": ("customer_name", "customer_email", "customer_phone", "customer_call_link", "user")
         }),
         ("Fulfillment & Delivery", {
             "fields": (
                 "fulfillment_type",
                 "delivery_address",
+                "maps_direction_link",
                 "delivery_distance_miles",
                 "order_notes",
             )
         }),
-        ("Financial Totals", {
+        ("Financial Totals & Payment Reference", {
             "fields": (
                 "subtotal_cents",
+                "coupon_code_snapshot",
                 "discount_cents",
                 "tax_cents",
                 "delivery_fee_cents",
@@ -90,6 +103,7 @@ class ApplicationOrderAdmin(admin.ModelAdmin):
                 "total_cents",
                 "total_display",
                 "clover_order_id",
+                "payment_reference_display",
             )
         }),
         ("Kitchen Order Ticket (KOT)", {
@@ -97,6 +111,45 @@ class ApplicationOrderAdmin(admin.ModelAdmin):
             "classes": ("collapse",),
         }),
     )
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).prefetch_related("payments", "items")
+
+    def customer_call_link(self, obj):
+        if not obj.customer_phone:
+            return "-"
+        tel = "".join(ch for ch in obj.customer_phone if ch.isdigit() or ch == "+")
+        return format_html('<a href="tel:{}" style="color: #ffb834;">{}</a>', tel, obj.customer_phone)
+    customer_call_link.short_description = "Phone"
+
+    def maps_direction_link(self, obj):
+        if obj.fulfillment_type != "DELIVERY" or not obj.delivery_address:
+            return "Store Pickup"
+        url = f"https://www.google.com/maps/dir/?api=1&destination={quote_plus(obj.delivery_address)}"
+        return format_html(
+            '<a href="{}" target="_blank" rel="noopener noreferrer" style="color: #4ade80; font-weight: 600;">Open Google Maps Directions &rarr;</a>',
+            url,
+        )
+    maps_direction_link.short_description = "Delivery Route"
+
+    def payment_reference_display(self, obj):
+        attempts = list(obj.payments.all())
+        if not attempts:
+            return "No gateway attempt recorded"
+        latest = attempts[0]
+        try:
+            url = reverse("admin:payments_paymentattempt_change", args=[latest.id])
+            return format_html(
+                '<a href="{}" style="color: #ffb834;">#{} · {} {} · {}</a>',
+                url,
+                latest.id,
+                (latest.card_brand or "CARD").upper(),
+                latest.card_last4 or "****",
+                latest.clover_charge_id or latest.status,
+            )
+        except Exception:
+            return f"#{latest.id} ({latest.status})"
+    payment_reference_display.short_description = "Payment Transaction"
 
     def total_display(self, obj):
         return f"${obj.total_cents / 100:.2f}"
@@ -182,3 +235,39 @@ class ApplicationOrderAdmin(admin.ModelAdmin):
             o.mark_cancelled(reason="Cancelled from Admin Console")
         self.message_user(request, f"{queryset.count()} order(s) marked CANCELLED.")
     mark_cancelled_action.short_description = "❌ Mark as Cancelled"
+
+
+@admin.register(PickupOrderProxy)
+class PickupOrderAdmin(ApplicationOrderAdmin):
+    list_display = (
+        "order_number",
+        "customer_name",
+        "customer_call_link",
+        "status_badge",
+        "payment_badge",
+        "total_display",
+        "created_at",
+    )
+    list_filter = ("status", "payment_status", "created_at")
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(fulfillment_type="PICKUP")
+
+
+@admin.register(DeliveryOrderProxy)
+class DeliveryOrderAdmin(ApplicationOrderAdmin):
+    list_display = (
+        "order_number",
+        "customer_name",
+        "customer_call_link",
+        "delivery_distance_miles",
+        "maps_direction_link",
+        "status_badge",
+        "payment_badge",
+        "total_display",
+        "created_at",
+    )
+    list_filter = ("status", "payment_status", "created_at")
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(fulfillment_type="DELIVERY")
