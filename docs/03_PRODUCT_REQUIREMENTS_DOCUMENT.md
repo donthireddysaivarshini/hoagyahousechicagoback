@@ -2,8 +2,8 @@
 
 ## 1. Document Control
 - **Product Name**: Hoagy House Chicago Online Ordering & Kitchen Operations Platform
-- **Version**: 1.0.0
-- **Status**: Draft for Client Review (Phase 0)
+- **Version**: 1.1.0 (Updated after Comprehensive Audit)
+- **Status**: Phase 0 Audit Complete — Pending Client Approval
 - **Author**: Lead Full-Stack & Restaurant Architecture Engineering Team
 
 ---
@@ -73,7 +73,30 @@ Hoagy House Chicago operates a thriving local restaurant on Chicago's South Side
 - **FR-07.1**: Every order receives a unique, human-friendly order identifier formatted as `HH-YYMM-XXXX` (e.g., `HH-2610-A9C3`).
 - **FR-07.2**: State machine transitions:
   - `RECEIVED` -> `CONFIRMED` -> `PREPARING` -> `READY_FOR_PICKUP` / `OUT_FOR_DELIVERY` -> `COMPLETED` (or `CANCELLED`).
-- **FR-07.3**: Django Admin / Kitchen Console allows store staff to view orders in real-time, filter by status, and update prep states with a single click.
+- **FR-07.3**: Django Admin / Kitchen Console allows store staff to view orders in real-time, separate Pickup vs. Delivery queues, filter by status, inspect KOT tickets, and update prep states with a single click.
+
+### FR-08: Centralized Media Uploads & Admin Previews
+- **FR-08.1**: Django Admin must provide `ImageField` upload, live thumbnail preview, image replacement, removal, and multi-image gallery (`ProductImage`) under `media/` (`categories/`, `products/`, `modifiers/`, `homepage/`, `banners/`).
+- **FR-08.2**: Enforce strict file extension (`.jpg`, `.jpeg`, `.png`, `.webp`) and size limits ($\le 5\text{ MB}$).
+- **FR-08.3**: Frontend must render image URLs dynamically from backend API responses rather than hardcoded frontend paths.
+
+### FR-09: Product Variants, Reusable Modifier Groups & Order Price Snapshots
+- **FR-09.1**: Products must support explicit Size/Piece variants (`ProductVariant`: e.g., `6" / 12"`, `2 / 3 / 4 PC`, `16 oz / 32 oz`) alongside reusable `ModifierGroup`s (Bread, Protein, Cheese, Peppers, Sauces, Flavors, Extras) with per-product attachments.
+- **FR-09.2**: Cart line items must be keyed by product + variant + sorted modifier selection so two differently customized versions of the same item do not overwrite each other.
+- **FR-09.3**: Historical order items must snapshot option group names, option names, variant names, and unit/option cents in immutable database columns (`ApplicationOrderItemModifier`).
+- **FR-09.4**: Products must support structured descriptions (`short_description`, `description`, `highlights` bullets, `ingredients`, dietary flags) rendered cleanly by `ProductDetailModal`.
+
+### FR-10: Dual Homepage (8) vs. Menu (7) Category Governance & Homepage Content
+- **FR-10.1**: Django must independently manage the **8 Homepage Category Cards** (`FeaturedSection`) and the **Menu Page Categories** without unintended category merging (e.g., *Fried Chicken* vs. *Crispy Wings* homepage targets).
+- **FR-10.2**: Homepage hero, about section, promotional banners, store hours, and delivery partner links must be manageable via `apps.content` in Django Admin.
+
+### FR-11: Menu Product Search
+- **FR-11.1**: Menu page must provide a responsive mobile/desktop search bar searching products by name, working seamlessly alongside category filtering, clear-search actions, and empty-result feedback.
+
+### FR-12: Header Cart Icon & Protected Authentication Navigation (Flows A–D)
+- **FR-12.1**: A responsive Cart Icon with live item count badge must be visible in the Header on both Homepage and Menu pages, persisting state across refreshes.
+- **FR-12.2**: Enforce navigation guards: (A) Unauthenticated Account access -> Login; (B) Login success -> Account or original destination; (C) Authenticated Login/Signup access -> Account; (D) Logout -> Clear auth state & return to public storefront.
+- **FR-12.3**: Payment endpoint (`POST /api/payments/charge/`) must derive charge `amount_cents` strictly from the verified server `ApplicationOrder.total_cents` and disable local mock payment shortcuts in production.
 
 ---
 

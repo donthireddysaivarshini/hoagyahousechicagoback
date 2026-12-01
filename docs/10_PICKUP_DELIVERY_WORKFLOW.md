@@ -12,6 +12,24 @@
 
 ## 2. Geocoding & Distance Calculation Engineering Comparison
 
+### 2.1 Current Implementation Audit (`backend/apps/cart/services/geo.py`)
+Inspecting `GeoDistanceEngine` currently in the backend:
+- **Formula Used**: Pure mathematical **Haversine great-circle distance** (`R = 3958.8` miles) anchored at `(41.765630, -87.566270)` (`7116 S Yates Blvd`).
+- **Coordinate Resolution Behavior**:
+  1. If explicit `latitude` and `longitude` numbers are supplied in the payload, `haversine_distance_miles(lat, lon)` calculates exact straight-line miles and rejects any value `> 3.0` miles.
+  2. If no coordinates are provided (as occurs when a customer enters only street text + ZIP in `CheckoutPage.tsx`), `resolve_coordinates()` checks **5 hardcoded South Side ZIP centroids** (`60649`, `60637`, `60617`, `60619`, `60615`):
+     - If the ZIP matches one of those 5 codes, it uses that ZIP's center coordinate (even if the actual street address is near the far edge of `60619` or `60615` at ~3.3–3.8 miles away!).
+     - If coordinates are still missing *and* the ZIP is in the fallback check, line 88 returns `(True, 1.5, "Estimated within delivery zone.")`. Any ZIP outside those 5 (even border streets just 2.9 miles away in neighboring ZIPs) returns `(False, 99.9, ...)`!
+- **Gap**: Without address-level geocoding (`geopy` Nominatim/Google Maps Geocoding), ZIP centroid estimation treats a whole postal zone as a single point rather than validating exact street coordinates.
+
+### 2.2 Straight-Line (Haversine) vs. Actual Driving Distance
+| Factor | Straight-Line (Haversine Great-Circle) | Actual Driving Distance (Road Routing / Distance Matrix) |
+| :--- | :--- | :--- |
+| **Definition** | Shortest geometric arc across the Earth's surface between Store `(lat, lng)` and Customer `(lat, lng)` ("as the crow flies"). | Actual legal turn-by-turn vehicle travel distance along streets, one-way grids, ramps, and intersections. |
+| **Behavior on South Side Chicago** | Treats East/West/Diagonal roads equally. Cannot see physical barriers near `7116 S Yates Blvd` such as **Jackson Park**, **railroad viaducts / Metra Electric & freight corridors**, **Rainbow Beach / Lake Michigan shoreline**, or **one-way streets / I-90 Skyway splits**. | Routes drivers legally around parks, lakefront boundaries, divided highways, and diagonal avenues (e.g., *S Stony Island Ave*, *S South Chicago Ave*, *E 71st St*). |
+| **Typical Ratio vs. Haversine** | Baseline (`1.0x` radius = `3.00 mi`) | Typically **`1.20x` to `1.45x` longer** in urban grids (a point `2.6 mi` straight-line across Jackson Park or rail lines can be `3.4–3.8 road miles` for a driver). |
+| **Latency & Cost** | `< 1 ms`, **$0.00**, offline-capable. | `200–350 ms` network hop; requires external API (`$5–$10 / 1,000 calls` on Google Routes or Mapbox Matrix). |
+
 To enforce the 3-mile delivery constraint reliably, four architectural approaches were evaluated:
 
 | Approach | Latency | Financial Cost | Precision / Behavior | Recommendation |

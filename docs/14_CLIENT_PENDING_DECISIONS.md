@@ -85,3 +85,16 @@ Before initiating implementation code in Phase 1, the engineering team has ident
 - **Option A**: On-screen live order tracking web page only (zero additional operational cost).
 - **Option B**: Automated SMS notifications via Twilio (e.g. *"Your Hoagy House order #HH-2610 is hot and ready for pickup!"*) at $\approx \$0.0079\text{ per SMS}$.
 - **Client Action Required**: Indicate if SMS text messaging should be configured.
+
+---
+
+### Decision 9: Inclusion of the 14 Cold "Hoagy Sandwich" Items (`COLD_HOAGY_SANDWICH_CATALOG_AUDIT.md`)
+- **Context**: Page 2 of the printed restaurant menu lists 14 deli/cold sub sandwiches (`6 Inch` & `12 Inch` — *Hoagy Sub, Turkey, Ham, Salami, Roast Beef, Combo, Pastrami, Tuna, Chicken Breast, Gyros, Steak, BBQ, Veggie, Super Hoagy*) that are not in the current 80-product catalog.
+- **Strict Rule**: **Do NOT auto-seed** these items into the database or frontend catalog without confirmation.
+- **Client Action Required**: Confirm whether to include all 14 cold sandwiches, under which menu placement (`Hot Sandwiches` vs. separate), and confirm photos/pricing.
+
+---
+
+### Decision 10: Backend GitHub Remote URL Confirmation (Pre-Push Gate)
+- **Context**: Running `git remote -v` in `backend/` currently returns **no configured remote**, whereas `HoagyHouseChicago/` has `origin` (`donthireddysaivarshini/hoagyahousechicago.git`) and `client` (`hoagyhousechicago-ux/hoagyhousechicagoclientfrontweb.git`).
+- **Client Action Required**: Provide and confirm the exact target GitHub repository URL for `backend/` before any `git push` is executed.

@@ -19,14 +19,15 @@ flowchart TD
     end
 
     subgraph API["Application Tier (Django 5 + DRF)"]
-        Gateway["Nginx Reverse Proxy / SSL Termination"]
-        AuthApp["apps.authentication (Google OAuth + JWT)"]
-        CatalogApp["apps.catalog (Menu & Modifiers)"]
-        CartApp["apps.cart (Pricing & Tax Calculation)"]
+        Gateway["Nginx Reverse Proxy / SSL Termination & /media/ Serving"]
+        ContentApp["apps.content (Homepage, Banners, 8 Showcase Cards, SiteSettings)"]
+        AuthApp["apps.authentication (Google OAuth + JWT + SavedAddresses)"]
+        CatalogApp["apps.catalog (Menu, Media Gallery, Variants & Modifiers)"]
+        CartApp["apps.cart (Pricing, Tax & Coupons)"]
         GeoEngine["Geolocation & 3-Mile Distance Engine"]
-        OrdersApp["apps.orders (Order State Machine)"]
-        PaymentAdapter["apps.payments (Payment Gateway Adapter)"]
-        AdminApp["Django Admin + Jazzmin (Kitchen Console)"]
+        OrdersApp["apps.orders (FSM, Immutable Modifier Snapshots & KOT)"]
+        PaymentAdapter["apps.payments (Clover Adapter & Server-Amount Guard)"]
+        AdminApp["Django Admin + Jazzmin (Kitchen & Menu Console)"]
     end
 
     subgraph External["External Infrastructure & Persistence"]
