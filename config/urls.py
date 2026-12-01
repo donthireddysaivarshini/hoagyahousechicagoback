@@ -4,7 +4,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from rest_framework.response import Response
 from rest_framework.decorators import api_view
-from authentication.views import SavedAddressListCreateView, SavedAddressDetailView
+from authentication.views import SavedAddressViewSet
 
 
 @api_view(["GET"])
@@ -42,10 +42,30 @@ urlpatterns = [
     path("api/v1/auth/", include("authentication.urls")),
 
     # Direct address endpoints for convenience
-    path("api/addresses/", SavedAddressListCreateView.as_view(), name="direct-address-list"),
-    path("api/addresses/<int:pk>/", SavedAddressDetailView.as_view(), name="direct-address-detail"),
-    path("api/v1/addresses/", SavedAddressListCreateView.as_view(), name="direct-address-list-v1"),
-    path("api/v1/addresses/<int:pk>/", SavedAddressDetailView.as_view(), name="direct-address-detail-v1"),
+    path(
+        "api/addresses/",
+        SavedAddressViewSet.as_view({"get": "list", "post": "create"}),
+        name="direct-address-list",
+    ),
+    path(
+        "api/addresses/<int:pk>/",
+        SavedAddressViewSet.as_view(
+            {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
+        ),
+        name="direct-address-detail",
+    ),
+    path(
+        "api/v1/addresses/",
+        SavedAddressViewSet.as_view({"get": "list", "post": "create"}),
+        name="direct-address-list-v1",
+    ),
+    path(
+        "api/v1/addresses/<int:pk>/",
+        SavedAddressViewSet.as_view(
+            {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
+        ),
+        name="direct-address-detail-v1",
+    ),
 ]
 
 if settings.DEBUG:

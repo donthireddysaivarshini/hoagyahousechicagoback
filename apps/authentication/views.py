@@ -1,14 +1,18 @@
 import os
+from django.conf import settings
+from django.contrib.auth import authenticate, login, logout, get_user_model
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions, viewsets
+from rest_framework.decorators import action
 from rest_framework_simplejwt.tokens import RefreshToken
-from django.contrib.auth import login, logout, get_user_model
 from authentication.models import SavedAddress
 from authentication.serializers import (
     SavedAddressSerializer,
     UserProfileSerializer,
     GoogleAuthSerializer,
+    RegisterSerializer,
+    EmailLoginSerializer,
 )
 
 User = get_user_model()
@@ -28,17 +32,74 @@ def reconcile_guest_orders(user):
         pass
 
 
+def _issue_auth_payload(request, user):
+    reconcile_guest_orders(user)
+    refresh = RefreshToken.for_user(user)
+    access_token = str(refresh.access_token)
+    refresh_token = str(refresh)
+    login(request, user)
+    return {
+        "success": True,
+        "tokens": {
+            "access": access_token,
+            "refresh": refresh_token,
+        },
+        "access": access_token,
+        "refresh": refresh_token,
+        "user": UserProfileSerializer(user, context={"request": request}).data,
+    }
+
+
+class RegisterView(APIView):
+    """
+    Registers a customer via email + password, issues JWT tokens, and links guest orders.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        user = serializer.save()
+        return Response(_issue_auth_payload(request, user), status=status.HTTP_201_CREATED)
+
+
+class EmailLoginView(APIView):
+    """
+    Authenticates existing user via email + password and issues JWT tokens.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        serializer = EmailLoginSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        email = serializer.validated_data["email"].lower().strip()
+        password = serializer.validated_data["password"]
+        user = authenticate(request, email=email, password=password)
+        if user is None or not user.is_active:
+            return Response(
+                {"error": "Invalid email address or password."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        return Response(_issue_auth_payload(request, user), status=status.HTTP_200_OK)
+
+
 class GoogleAuthView(APIView):
     """
-    Verifies Google ID token, authenticates customer, issues SimpleJWT tokens,
-    links historical guest orders, and establishes session.
+    Verifies Google ID token (or OAuth access token via userinfo), authenticates customer,
+    issues SimpleJWT tokens, links historical guest orders, and establishes session.
     """
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         serializer = GoogleAuthSerializer(data=request.data)
         if not serializer.is_valid():
-            id_token_str = request.data.get("id_token") or request.data.get("access_token") or request.data.get("token")
+            id_token_str = (
+                request.data.get("id_token")
+                or request.data.get("access_token")
+                or request.data.get("token")
+            )
             if not id_token_str:
                 return Response({"error": "Missing Google token."}, status=status.HTTP_400_BAD_REQUEST)
         else:
@@ -49,8 +110,8 @@ class GoogleAuthView(APIView):
         full_name = ""
         avatar_url = ""
 
-        # Test/Mock hook for unit tests and local dev without external Google network calls
-        if id_token_str.startswith("mock_token_"):
+        # Mock token accepted ONLY when explicit test flag ALLOW_MOCK_AUTH is True
+        if id_token_str.startswith("mock_token_") and getattr(settings, "ALLOW_MOCK_AUTH", False):
             parts = id_token_str.split("_")
             email = parts[2] if len(parts) > 2 else "mockuser@example.com"
             google_sub = f"sub_{email}"
@@ -70,13 +131,13 @@ class GoogleAuthView(APIView):
                 full_name = id_info.get("name", "")
                 avatar_url = id_info.get("picture", "")
             except Exception as e:
-                # If verify_oauth2_token fails, also try userinfo endpoint if it's an access token
+                # Try Google OAuth userinfo endpoint if an OAuth access token was supplied
                 try:
                     import requests as py_requests
                     resp = py_requests.get(
                         "https://www.googleapis.com/oauth2/v3/userinfo",
                         headers={"Authorization": f"Bearer {id_token_str}"},
-                        timeout=5
+                        timeout=5,
                     )
                     if resp.status_code == 200:
                         info = resp.json()
@@ -125,40 +186,12 @@ class GoogleAuthView(APIView):
             if updated:
                 user.save()
 
-        # Reconcile historical guest orders matching this email
-        reconcile_guest_orders(user)
-
-        # Generate SimpleJWT tokens
-        refresh = RefreshToken.for_user(user)
-        access_token = str(refresh.access_token)
-        refresh_token = str(refresh)
-
-        # Also log in the session
-        login(request, user)
-
-        return Response({
-            "success": True,
-            "tokens": {
-                "access": access_token,
-                "refresh": refresh_token,
-            },
-            "access": access_token,
-            "refresh": refresh_token,
-            "user": {
-                "id": user.id,
-                "email": user.email,
-                "name": user.full_name or user.email,
-                "fullName": user.full_name or user.email,
-                "avatar": user.avatar_url,
-                "phone": user.phone_number,
-                "is_staff": user.is_staff,
-            },
-        }, status=status.HTTP_200_OK)
+        return Response(_issue_auth_payload(request, user), status=status.HTTP_200_OK)
 
 
 class CurrentUserView(APIView):
     """
-    Returns the authenticated user's profile and saved addresses.
+    Returns or updates the authenticated user's profile and saved addresses.
     """
     def get(self, request):
         if not request.user.is_authenticated:
@@ -178,7 +211,7 @@ class CurrentUserView(APIView):
             request.user,
             data=request.data,
             partial=True,
-            context={"request": request}
+            context={"request": request},
         )
         if serializer.is_valid():
             serializer.save()
@@ -194,11 +227,10 @@ class LogoutView(APIView):
 
 class SavedAddressViewSet(viewsets.ModelViewSet):
     """
-    CRUD API for delivery addresses (maximum 3 per user).
+    CRUD API for delivery addresses (maximum 3 per user, never paginated).
     """
     serializer_class = SavedAddressSerializer
     permission_classes = [permissions.IsAuthenticated]
-    pagination_class = None
     pagination_class = None
 
     def get_queryset(self):
@@ -209,66 +241,15 @@ class SavedAddressViewSet(viewsets.ModelViewSet):
         user = instance.user
         instance.delete()
 
-        # If we deleted the default address, make the newest remaining address default
         if was_default:
             remaining = SavedAddress.objects.filter(user=user).order_by("-created_at").first()
             if remaining:
                 remaining.is_default = True
                 remaining.save()
 
-
-class SavedAddressListCreateView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get(self, request):
-        addresses = SavedAddress.objects.filter(user=request.user)
-        serializer = SavedAddressSerializer(addresses, many=True)
-        return Response(serializer.data)
-
-    def post(self, request):
-        serializer = SavedAddressSerializer(data=request.data, context={"request": request})
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-
-class SavedAddressDetailView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get_object(self, pk, user):
-        try:
-            return SavedAddress.objects.get(pk=pk, user=user)
-        except SavedAddress.DoesNotExist:
-            return None
-
-    def get(self, request, pk):
-        address = self.get_object(pk, request.user)
-        if not address:
-            return Response({"error": "Address not found."}, status=status.HTTP_404_NOT_FOUND)
-        serializer = SavedAddressSerializer(address)
-        return Response(serializer.data)
-
-    def patch(self, request, pk):
-        address = self.get_object(pk, request.user)
-        if not address:
-            return Response({"error": "Address not found."}, status=status.HTTP_404_NOT_FOUND)
-        serializer = SavedAddressSerializer(address, data=request.data, partial=True, context={"request": request})
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-    def delete(self, request, pk):
-        address = self.get_object(pk, request.user)
-        if not address:
-            return Response({"error": "Address not found."}, status=status.HTTP_404_NOT_FOUND)
-        was_default = address.is_default
-        user = address.user
-        address.delete()
-        if was_default:
-            remaining = SavedAddress.objects.filter(user=user).order_by("-created_at").first()
-            if remaining:
-                remaining.is_default = True
-                remaining.save()
-        return Response({"success": True}, status=status.HTTP_204_NO_CONTENT)
+    @action(detail=True, methods=["post"], url_path="set-default")
+    def set_default(self, request, pk=None):
+        addr = self.get_object()
+        addr.is_default = True
+        addr.save()
+        return Response(SavedAddressSerializer(addr, context={"request": request}).data)

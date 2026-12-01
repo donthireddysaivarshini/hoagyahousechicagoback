@@ -1,4 +1,5 @@
-from django.test import TestCase
+from unittest.mock import patch
+from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from rest_framework.test import APIClient
@@ -109,8 +110,9 @@ class AuthenticationAPITests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
+    @override_settings(ALLOW_MOCK_AUTH=True)
     def test_google_auth_success_and_jwt_issuance(self):
-        # Using mock token hook
+        # Using mock token hook explicitly enabled for unit test
         response = self.client.post("/api/auth/google/", {
             "id_token": "mock_token_elena@gmail.com"
         }, format="json")
@@ -125,6 +127,7 @@ class AuthenticationAPITests(TestCase):
         user = User.objects.get(email="elena@gmail.com")
         self.assertEqual(user.google_sub, "sub_elena@gmail.com")
 
+    @override_settings(ALLOW_MOCK_AUTH=True)
     def test_google_auth_reconciles_guest_orders(self):
         # Create a historical guest order before user creates account
         guest_order = ApplicationOrder.objects.create(
@@ -253,6 +256,7 @@ class AuthAPITests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
+    @override_settings(ALLOW_MOCK_AUTH=True)
     def test_google_auth_endpoint_and_jwt_generation(self):
         # Place an unassigned guest order first to test reconciliation
         guest_order = ApplicationOrder.objects.create(
@@ -361,3 +365,35 @@ class AuthAPITests(TestCase):
         }, format="json")
         self.assertEqual(res4.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("maximum of 3", str(res4.data))
+
+    def test_mock_token_blocked_when_allow_mock_auth_false(self):
+        response = self.client.post("/api/v1/auth/google/", {
+            "id_token": "mock_token_attacker@evil.com"
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_email_register_login_and_protected_api(self):
+        # Unauthenticated protected endpoints reject cleanly
+        unauth_addr = self.client.get("/api/v1/auth/addresses/")
+        self.assertEqual(unauth_addr.status_code, status.HTTP_401_UNAUTHORIZED)
+        unauth_patch = self.client.patch("/api/v1/auth/profile/", {"full_name": "X"}, format="json")
+        self.assertEqual(unauth_patch.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Register new customer
+        reg = self.client.post("/api/v1/auth/register/", {
+            "email": "newcust@southside.com",
+            "full_name": "New Customer",
+            "phone_number": "773-555-3333",
+            "password": "StrongPassword123!"
+        }, format="json")
+        self.assertEqual(reg.status_code, status.HTTP_201_CREATED)
+        self.assertIn("access", reg.data)
+
+        # Login with password
+        self.client.logout()
+        login_res = self.client.post("/api/v1/auth/login/", {
+            "email": "newcust@southside.com",
+            "password": "StrongPassword123!"
+        }, format="json")
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(login_res.data["user"]["email"], "newcust@southside.com")
