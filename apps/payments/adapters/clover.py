@@ -23,19 +23,44 @@ class CloverPaymentAdapter(PaymentGatewayInterface):
         idempotency_key: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        # Support deterministic testing and local mock tokens without calling external Clover APIs
-        if token.startswith("mock_token_declined") or token == "clv_declined":
-            return {
-                "success": False,
-                "charge_id": "",
-                "status": "failed",
-                "paid": False,
-                "card_brand": "visa",
-                "card_last4": "0002",
-                "error_message": "Your card was declined by the issuing bank.",
-                "raw_response": {"error": {"code": "card_declined", "message": "Card declined"}},
-            }
-        elif token.startswith("mock_token_") or token.startswith("clv_test_") or token == "clv_1A2B3C4D5E6F":
+        allow_mock = getattr(settings, "ALLOW_MOCK_PAYMENTS", False)
+        is_mock_token = (
+            token.startswith("mock_token_")
+            or token.startswith("clv_test_")
+            or token in ("clv_declined", "clv_1A2B3C4D5E6F")
+        )
+
+        # Support deterministic testing ONLY when ALLOW_MOCK_PAYMENTS is explicitly enabled
+        if is_mock_token:
+            if not allow_mock:
+                return {
+                    "success": False,
+                    "charge_id": "",
+                    "status": "failed",
+                    "paid": False,
+                    "card_brand": "",
+                    "card_last4": "",
+                    "error_message": "Mock payment tokens are disabled in this environment.",
+                    "raw_response": {
+                        "error": {
+                            "code": "mock_tokens_disabled",
+                            "message": "Mock payment tokens are disabled in this environment.",
+                        }
+                    },
+                }
+
+            if token.startswith("mock_token_declined") or token == "clv_declined":
+                return {
+                    "success": False,
+                    "charge_id": "",
+                    "status": "failed",
+                    "paid": False,
+                    "card_brand": "visa",
+                    "card_last4": "0002",
+                    "error_message": "Your card was declined by the issuing bank.",
+                    "raw_response": {"error": {"code": "card_declined", "message": "Card declined"}},
+                }
+
             return {
                 "success": True,
                 "charge_id": f"ch_mock_{idempotency_key[:12]}",
@@ -52,6 +77,18 @@ class CloverPaymentAdapter(PaymentGatewayInterface):
                     "currency": "usd",
                     "source": {"brand": "visa", "last4": "4242"},
                 },
+            }
+
+        if not self.private_token:
+            return {
+                "success": False,
+                "charge_id": "",
+                "status": "error",
+                "paid": False,
+                "card_brand": "",
+                "card_last4": "",
+                "error_message": "Clover private token is not configured on the server.",
+                "raw_response": {"error": "Missing CLOVER_PRIVATE_TOKEN"},
             }
 
         headers = {
@@ -77,7 +114,7 @@ class CloverPaymentAdapter(PaymentGatewayInterface):
         try:
             response = requests.post(url, headers=headers, json=payload, timeout=15)
             data = response.json()
-        except requests.RequestException as e:
+        except (requests.RequestException, ValueError) as e:
             return {
                 "success": False,
                 "charge_id": "",
@@ -120,7 +157,7 @@ class CloverPaymentAdapter(PaymentGatewayInterface):
         amount_cents: Optional[int] = None,
         reason: str = "requested_by_customer",
     ) -> Dict[str, Any]:
-        if charge_id.startswith("ch_mock_"):
+        if charge_id.startswith("ch_mock_") and getattr(settings, "ALLOW_MOCK_PAYMENTS", False):
             return {
                 "success": True,
                 "refund_id": f"ref_mock_{charge_id}",
@@ -140,13 +177,15 @@ class CloverPaymentAdapter(PaymentGatewayInterface):
         try:
             response = requests.post(url, headers=headers, json=payload, timeout=15)
             data = response.json()
+            err_dict = data.get("error", {}) if isinstance(data, dict) else {}
             return {
                 "success": response.status_code == 200,
                 "refund_id": data.get("id", ""),
                 "status": data.get("status", "unknown"),
+                "error_message": err_dict.get("message", "") if response.status_code != 200 else "",
                 "raw_response": data,
             }
-        except requests.RequestException as e:
+        except (requests.RequestException, ValueError) as e:
             return {
                 "success": False,
                 "refund_id": "",

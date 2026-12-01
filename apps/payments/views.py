@@ -34,27 +34,14 @@ class ProcessChargeView(APIView):
     throttle_scope = "payment"
     def post(self, request):
         token = request.data.get("source") or request.data.get("token")
-        amount_cents = request.data.get("amount_cents")
+        raw_amount_cents = request.data.get("amount_cents")
         order_id = request.data.get("order_id")
         idempotency_key = request.data.get("idempotency_key") or str(uuid.uuid4())
 
         if not token:
             return Response({"error": "Missing payment source token."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not amount_cents or int(amount_cents) <= 0:
-            return Response({"error": "Invalid charge amount."}, status=status.HTTP_400_BAD_REQUEST)
-
-        amount_cents = int(amount_cents)
-
-        # Retrieve order if provided
-        order = None
-        if order_id:
-            try:
-                order = ApplicationOrder.objects.get(id=order_id)
-            except ApplicationOrder.DoesNotExist:
-                return Response({"error": f"Order #{order_id} not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        # Check for existing idempotent attempt
+        # Check for existing idempotent attempt before checking order paid status
         existing_attempt = PaymentAttempt.objects.filter(idempotency_key=idempotency_key).first()
         if existing_attempt:
             # Replay previous result
@@ -74,6 +61,44 @@ class ProcessChargeView(APIView):
                     "replayed": True,
                     "error": existing_attempt.error_message or "Previous charge attempt was declined.",
                 }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Retrieve order if provided so total_cents is authoritative on the server
+        order = None
+        if order_id is not None:
+            try:
+                order = ApplicationOrder.objects.get(id=order_id)
+            except (ApplicationOrder.DoesNotExist, ValueError, TypeError):
+                return Response({"error": f"Order #{order_id} not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            if order.payment_status == "PAID":
+                return Response(
+                    {"error": f"Order #{order.id} is already paid."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        parsed_client_amount = None
+        if raw_amount_cents is not None:
+            try:
+                parsed_client_amount = int(raw_amount_cents)
+            except (ValueError, TypeError):
+                return Response({"error": "Invalid charge amount."}, status=status.HTTP_400_BAD_REQUEST)
+            if parsed_client_amount <= 0:
+                return Response({"error": "Invalid charge amount."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if order is not None:
+            if parsed_client_amount is not None and parsed_client_amount != int(order.total_cents):
+                return Response(
+                    {
+                        "error": "Charge amount does not match server order total.",
+                        "expected_amount_cents": int(order.total_cents),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            amount_cents = int(order.total_cents)
+        else:
+            if not parsed_client_amount or parsed_client_amount <= 0:
+                return Response({"error": "Invalid charge amount."}, status=status.HTTP_400_BAD_REQUEST)
+            amount_cents = parsed_client_amount
 
         # Execute charge through Clover adapter
         adapter = CloverPaymentAdapter()

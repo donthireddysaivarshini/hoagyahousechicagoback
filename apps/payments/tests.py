@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework import status
 from orders.models import ApplicationOrder
@@ -10,6 +10,7 @@ class PaymentAdapterTests(TestCase):
     def setUp(self):
         self.adapter = CloverPaymentAdapter()
 
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
     def test_mock_successful_charge(self):
         result = self.adapter.process_charge(
             amount_cents=2500,
@@ -23,6 +24,7 @@ class PaymentAdapterTests(TestCase):
         self.assertEqual(result["card_last4"], "4242")
         self.assertIn("ch_mock_", result["charge_id"])
 
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
     def test_mock_declined_charge(self):
         result = self.adapter.process_charge(
             amount_cents=1500,
@@ -32,6 +34,17 @@ class PaymentAdapterTests(TestCase):
         self.assertFalse(result["success"])
         self.assertFalse(result["paid"])
         self.assertIn("declined", result["error_message"].lower())
+
+    @override_settings(ALLOW_MOCK_PAYMENTS=False)
+    def test_mock_tokens_rejected_when_disabled(self):
+        result = self.adapter.process_charge(
+            amount_cents=1500,
+            token="mock_token_visa",
+            idempotency_key="idem-test-blocked"
+        )
+        self.assertFalse(result["success"])
+        self.assertFalse(result["paid"])
+        self.assertIn("disabled", result["error_message"].lower())
 
 
 class PaymentAPITests(TestCase):
@@ -71,6 +84,7 @@ class PaymentAPITests(TestCase):
         }, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
     def test_successful_charge_updates_order_and_creates_attempt(self):
         response = self.client.post("/api/v1/payments/charge/", {
             "source": "mock_token_valid",
@@ -95,6 +109,31 @@ class PaymentAPITests(TestCase):
         self.assertEqual(attempt.status, "succeeded")
         self.assertEqual(attempt.card_last4, "4242")
 
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
+    def test_tampered_amount_rejected_against_order_total(self):
+        response = self.client.post("/api/v1/payments/charge/", {
+            "source": "mock_token_valid",
+            "amount_cents": 1,
+            "order_id": self.order.id,
+            "idempotency_key": "key-tamper-01"
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("does not match", response.data["error"])
+
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
+    def test_double_charge_on_already_paid_order_rejected(self):
+        self.order.payment_status = "PAID"
+        self.order.save()
+        response = self.client.post("/api/v1/payments/charge/", {
+            "source": "mock_token_valid",
+            "amount_cents": 3500,
+            "order_id": self.order.id,
+            "idempotency_key": "key-double-01"
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already paid", response.data["error"])
+
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
     def test_idempotent_replay_prevents_duplicate_charge(self):
         # First charge
         res1 = self.client.post("/api/v1/payments/charge/", {
@@ -120,6 +159,7 @@ class PaymentAPITests(TestCase):
         count = PaymentAttempt.objects.filter(idempotency_key="key-idempotent-replay").count()
         self.assertEqual(count, 1)
 
+    @override_settings(ALLOW_MOCK_PAYMENTS=True)
     def test_declined_charge_updates_order_failure(self):
         response = self.client.post("/api/v1/payments/charge/", {
             "source": "mock_token_declined",
