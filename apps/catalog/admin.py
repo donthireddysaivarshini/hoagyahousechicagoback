@@ -58,7 +58,12 @@ class ProductImageInline(admin.TabularInline):
 class ProductVariantInline(admin.TabularInline):
     model = ProductVariant
     extra = 1
-    fields = ("name", "price_cents", "is_default", "is_available", "sort_order")
+    fields = ("name", "price_cents", "formatted_price", "is_default", "is_available", "sort_order")
+    readonly_fields = ("formatted_price",)
+
+    def formatted_price(self, obj):
+        return f"${obj.price_cents / 100:.2f}" if obj.pk is not None and obj.price_cents is not None else "Auto"
+    formatted_price.short_description = "Display Price"
 
 
 class ProductModifierSettingInline(admin.TabularInline):
@@ -66,11 +71,22 @@ class ProductModifierSettingInline(admin.TabularInline):
     extra = 1
     fields = (
         "modifier_group",
+        "options_preview",
         "display_order",
         "override_is_required",
         "override_min_required",
         "override_max_allowed",
     )
+    readonly_fields = ("options_preview",)
+
+    def options_preview(self, obj):
+        if not obj.pk or not obj.modifier_group_id:
+            return "Save or select group to view options"
+        opts = list(obj.modifier_group.options.all())
+        if not opts:
+            return "No options in group yet"
+        return ", ".join(str(o) for o in opts)
+    options_preview.short_description = "Included Options"
 
 
 @admin.register(Product)
@@ -88,12 +104,14 @@ class ProductAdmin(admin.ModelAdmin):
         "sort_order",
     )
     list_display_links = ("image_preview", "name")
+    list_per_page = 20
+    ordering = ("sort_order", "name")
     # The 86-list instant toggle directly on the list view!
     list_editable = ("is_in_stock", "is_popular", "sort_order")
     list_filter = ("category", "is_in_stock", "is_popular", "is_halal_certified")
     search_fields = ("name", "short_description", "description", "details", "sub_category")
     prepopulated_fields = {"slug": ("name",)}
-    readonly_fields = ("image_preview",)
+    readonly_fields = ("image_preview", "price_str")
     exclude = ("clover_id",)
     inlines = [ProductVariantInline, ProductModifierSettingInline, ProductImageInline]
     actions = ["mark_as_86_out_of_stock", "mark_as_in_stock"]
@@ -106,12 +124,29 @@ class ProductAdmin(admin.ModelAdmin):
             "fields": ("short_description", "description", "highlights", "ingredients", "dietary_notes", "details")
         }),
         ("Media & Upload", {
-            "fields": ("image", "image_preview", "img")
+            "fields": ("image", "image_preview")
         }),
         ("Pricing & Availability", {
             "fields": ("price_cents", "price_str", "is_in_stock", "is_popular", "is_halal_certified", "sort_order")
         }),
+        ("Legacy / Fallback Fields", {
+            "fields": ("img",),
+            "classes": ("collapse",),
+        }),
     )
+
+    def changelist_view(self, request, extra_context=None):
+        req_per_page = request.GET.get("per_page")
+        if req_per_page in ("20", "30"):
+            request.session["product_admin_per_page"] = int(req_per_page)
+            q = request.GET.copy()
+            q.pop("per_page", None)
+            request.GET = q
+        active_per_page = request.session.get("product_admin_per_page", 20)
+        self.list_per_page = active_per_page if active_per_page in (20, 30) else 20
+        extra_context = extra_context or {}
+        extra_context["active_per_page"] = self.list_per_page
+        return super().changelist_view(request, extra_context=extra_context)
 
     def variant_count(self, obj):
         cnt = obj.variants.count()
@@ -154,8 +189,12 @@ class ProductAdmin(admin.ModelAdmin):
 class ModifierOptionInline(admin.TabularInline):
     model = ModifierOption
     extra = 1
-    fields = ("name", "image", "image_preview", "price_cents", "is_available", "sort_order")
-    readonly_fields = ("image_preview",)
+    fields = ("name", "image", "image_preview", "price_cents", "formatted_price", "is_default", "is_available", "sort_order")
+    readonly_fields = ("image_preview", "formatted_price")
+
+    def formatted_price(self, obj):
+        return obj.formatted_price if obj.pk else "Auto"
+    formatted_price.short_description = "Display Price"
 
     def image_preview(self, obj):
         if obj.image:
@@ -192,12 +231,12 @@ class ModifierGroupAdmin(admin.ModelAdmin):
 
 @admin.register(ModifierOption)
 class ModifierOptionAdmin(admin.ModelAdmin):
-    list_display = ("image_preview", "name", "modifier_group", "price_cents", "is_available", "sort_order")
+    list_display = ("image_preview", "name", "modifier_group", "price_cents", "formatted_price", "is_default", "is_available", "sort_order")
     list_display_links = ("image_preview", "name")
-    list_editable = ("price_cents", "is_available", "sort_order")
-    list_filter = ("modifier_group", "is_available")
+    list_editable = ("price_cents", "is_default", "is_available", "sort_order")
+    list_filter = ("modifier_group", "is_available", "is_default")
     search_fields = ("name", "modifier_group__name")
-    readonly_fields = ("image_preview",)
+    readonly_fields = ("image_preview", "formatted_price")
     exclude = ("clover_id",)
     actions = ["mark_as_86", "mark_as_available"]
 

@@ -48,10 +48,20 @@ class Product(models.Model):
     description = models.TextField(blank=True, help_text="Full culinary description displayed on product detail")
     highlights = models.JSONField(default=list, blank=True, help_text='Bullet highlights JSON list e.g. ["100% Halal Beef", "Made to order"]')
     ingredients = models.TextField(blank=True, help_text="Comma-separated or narrative ingredients list")
-    dietary_notes = models.CharField(max_length=255, blank=True, default="100% Beef & Turkey — No Pork")
-    prep_time_minutes = models.PositiveSmallIntegerField(default=15)
+    dietary_notes = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="Product-specific dietary or allergen notes shown on detail view (optional)"
+    )
+    prep_time_minutes = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        default=15,
+        help_text="Optional estimated preparation time in minutes"
+    )
     price_cents = models.PositiveIntegerField(default=0, help_text="Base price in cents (e.g. 1199 = $11.99)")
-    price_str = models.CharField(max_length=32, blank=True, help_text="Display string, e.g. $11.99")
+    price_str = models.CharField(max_length=32, blank=True, help_text="Auto-generated display string from price_cents, e.g. $11.99")
     img = models.CharField(max_length=255, blank=True, help_text="Legacy image path fallback")
     image = models.ImageField(
         upload_to="products/",
@@ -62,7 +72,10 @@ class Product(models.Model):
     )
     is_in_stock = models.BooleanField(default=True, db_index=True, help_text="The 86-list toggle (unchecked = Sold Out)")
     is_popular = models.BooleanField(default=False)
-    is_halal_certified = models.BooleanField(default=True, help_text="100% Beef & Turkey - No Pork")
+    is_halal_certified = models.BooleanField(
+        default=False,
+        help_text="Check ONLY if product holds verified halal certification"
+    )
     sort_order = models.IntegerField(default=0)
     clover_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -84,8 +97,8 @@ class Product(models.Model):
                 slug = f"{base_slug}-{counter}"
                 counter += 1
             self.slug = slug
-        if not self.price_str:
-            self.price_str = f"${self.price_cents / 100:.2f}"
+        # Always derive formatted display string cleanly from authoritative integer cents
+        self.price_str = f"${self.price_cents / 100:.2f}"
         super().save(*args, **kwargs)
 
     @property
@@ -155,6 +168,12 @@ class ModifierOption(models.Model):
     @property
     def price_adjustment(self):
         return round(self.price_cents / 100.0, 2)
+
+    @property
+    def formatted_price(self):
+        if self.price_cents > 0:
+            return f"+${self.price_adjustment:.2f}"
+        return "$0.00"
 
 
 class ProductImage(models.Model):

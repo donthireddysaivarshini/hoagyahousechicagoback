@@ -203,5 +203,77 @@ class CatalogMediaTests(TestCase):
                 prod_res = self.client.get(reverse("product-detail", kwargs={"lookup": prod.slug}))
                 self.assertEqual(prod_res.status_code, status.HTTP_200_OK)
                 self.assertIn("/media/products/", prod_res.data["img"])
-                self.assertEqual(len(prod_res.data["images"]), 1)
-                self.assertEqual(prod_res.data["images"][0]["altText"], "Cross-section view")
+                self.assertEqual(len(prod_res.data["images"]), 2)
+                self.assertEqual(prod_res.data["images"][1]["altText"], "Cross-section view")
+
+
+class CatalogAdminAndMenuSyncTests(TestCase):
+    def test_price_str_always_syncs_and_prep_time_optional(self):
+        cat = Category.objects.create(name="Sandwiches Sync", slug="sandwiches-sync")
+        prod = Product.objects.create(
+            category=cat,
+            name="Test Philly Sync",
+            price_cents=899,
+            prep_time_minutes=None,
+        )
+        prod.full_clean()
+        self.assertEqual(prod.price_str, "$8.99")
+
+        # Update price_cents and verify price_str updates automatically
+        prod.price_cents = 999
+        prod.save()
+        prod.refresh_from_db()
+        self.assertEqual(prod.price_str, "$9.99")
+
+    def test_product_admin_pagination_20_and_30_toggle(self):
+        from django.contrib.auth import get_user_model
+        from catalog.admin import ProductAdmin
+        User = get_user_model()
+        admin_user = User.objects.create_superuser(email="adminpag@hoagy.com", password="AdminPassword123!")
+        cat = Category.objects.create(name="Bulk Cat", slug="bulk-cat")
+        for i in range(25):
+            Product.objects.create(category=cat, name=f"Bulk Item {i:02d}", price_cents=599)
+
+        self.client.force_login(admin_user)
+        url = reverse("admin:catalog_product_changelist")
+        res20 = self.client.get(url)
+        self.assertEqual(res20.status_code, 200)
+        self.assertContains(res20, "20 / page")
+
+        res30 = self.client.get(url + "?per_page=30")
+        self.assertEqual(res30.status_code, 200)
+        self.assertEqual(self.client.session.get("product_admin_per_page"), 30)
+
+        res_back_20 = self.client.get(url + "?per_page=20")
+        self.assertEqual(res_back_20.status_code, 200)
+        self.assertEqual(self.client.session.get("product_admin_per_page"), 20)
+        self.assertEqual(ProductAdmin.list_per_page, 20)
+
+    def test_sync_menu_pdf_catalog_is_idempotent(self):
+        from django.core.management import call_command
+        sandwiches = Category.objects.create(name="Hot Sandwichess", slug="sandwiches", sort_order=1)
+        chicken = Category.objects.create(name="Chicken & Wings", slug="chicken", sort_order=3)
+        fish = Category.objects.create(name="Fish & Seafood", slug="fish", sort_order=4)
+        beverages = Category.objects.create(name="Beverages & Shakes", slug="beverages", sort_order=7)
+
+        philly = Product.objects.create(category=sandwiches, name="Hoagy Philly Steak", slug="hoagy-philly-steak", price_cents=899)
+        nuggets = Product.objects.create(category=chicken, name="Chicken Nuggets", slug="chicken-nuggets", price_cents=799)
+        shrimp = Product.objects.create(category=fish, name="Shrimp", slug="shrimp", price_cents=1899)
+        jumbo = Product.objects.create(category=fish, name="Jumbo Shrimp", slug="jumbo-shrimp", price_cents=2699)
+        two_l = Product.objects.create(category=beverages, name="2 Liter Pop", slug="2-liter-pop", price_cents=349)
+
+        call_command("sync_menu_pdf_catalog")
+        first_count = Product.objects.count()
+        call_command("sync_menu_pdf_catalog")
+        self.assertEqual(Product.objects.count(), first_count)
+
+        sandwiches.refresh_from_db()
+        self.assertEqual(sandwiches.name, "Hoagies & Hot Sandwiches")
+        philly.refresh_from_db()
+        self.assertEqual(philly.price_cents, 999)
+        self.assertEqual(philly.price_str, "$9.99")
+        self.assertEqual(nuggets.variants.count(), 2)
+        self.assertEqual(shrimp.variants.count(), 2)
+        self.assertEqual(jumbo.variants.count(), 4)
+        self.assertEqual(Product.objects.filter(sub_category="Hoagy Sandwiches").count(), 14)
+        self.assertTrue(two_l.modifier_groups.filter(internal_name="BEVERAGE_FLAVOR_2L").exists())

@@ -135,7 +135,7 @@ class ModifierGroupSerializer(serializers.ModelSerializer):
 
 class ProductSerializer(serializers.ModelSerializer):
     numericPrice = serializers.FloatField(source="numeric_price", read_only=True)
-    price = serializers.CharField(source="price_str", read_only=True)
+    price = serializers.SerializerMethodField()
     category = serializers.CharField(source="category.slug", read_only=True)
     categorySlug = serializers.CharField(source="category.slug", read_only=True)
     categoryName = serializers.CharField(source="category.name", read_only=True)
@@ -146,7 +146,7 @@ class ProductSerializer(serializers.ModelSerializer):
     dietaryNotes = serializers.CharField(source="dietary_notes", read_only=True)
     prepTimeMinutes = serializers.IntegerField(source="prep_time_minutes", read_only=True)
     img = serializers.SerializerMethodField()
-    images = ProductImageSerializer(many=True, read_only=True)
+    images = serializers.SerializerMethodField()
     variants = ProductVariantSerializer(many=True, read_only=True)
     isInStock = serializers.BooleanField(source="is_in_stock", read_only=True)
     isPopular = serializers.BooleanField(source="is_popular", read_only=True)
@@ -183,6 +183,9 @@ class ProductSerializer(serializers.ModelSerializer):
             "modifierGroups",
         ]
 
+    def get_price(self, obj):
+        return f"${obj.price_cents / 100:.2f}"
+
     def get_shortDescription(self, obj):
         return obj.short_description or obj.details or ""
 
@@ -196,6 +199,33 @@ class ProductSerializer(serializers.ModelSerializer):
         if primary and primary.image:
             return _build_media_url(self, primary.image)
         return obj.img or ""
+
+    def get_images(self, obj):
+        items = []
+        seen_names = set()
+        gallery = list(obj.images.all())
+
+        if obj.image:
+            main_name = obj.image.name
+            seen_names.add(main_name)
+            matching_gal = next((g for g in gallery if g.image and g.image.name == main_name), None)
+            if matching_gal:
+                items.append(ProductImageSerializer(matching_gal, context=self.context).data)
+            else:
+                items.append({
+                    "id": -obj.id,
+                    "url": _build_media_url(self, obj.image),
+                    "altText": obj.name,
+                    "isPrimary": True,
+                    "sortOrder": -1,
+                })
+
+        for g in gallery:
+            if g.image and g.image.name not in seen_names:
+                seen_names.add(g.image.name)
+                items.append(ProductImageSerializer(g, context=self.context).data)
+
+        return items
 
     def get_modifierGroups(self, obj):
         settings_qs = list(obj.modifier_settings.select_related("modifier_group").all())
