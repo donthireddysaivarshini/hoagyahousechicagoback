@@ -373,3 +373,25 @@ class CartAPITests(TestCase):
                 self.assertFalse(res.data["deliveryEligible"])
                 self.assertGreater(res.data["distanceMiles"], 7000)
                 self.assertIn("Hyderabad", res.data["matchedAddress"])
+
+    def test_us_phone_validation_on_checkout_order(self):
+        # Reject invalid 11-digit non-US leading-0 phone like 09866063125
+        bad_res = self.client.post("/api/cart/checkout-order/", {
+            "customer_name": "Phone Tester",
+            "customer_email": "phone@test.com",
+            "customer_phone": "09866063125",
+            "fulfillment_type": "PICKUP",
+            "items": [{"productId": self.product.id, "quantity": 1}],
+        }, format="json")
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("10-digit US phone", bad_res.data["error"])
+
+        # Accept +1 or 10-digit Chicago number cleanly
+        ok_res = self.client.post("/api/cart/checkout-order/", {
+            "customer_name": "Phone Tester",
+            "customer_email": "phone@test.com",
+            "customer_phone": "+1 (773) 891-2416",
+            "fulfillment_type": "PICKUP",
+            "items": [{"productId": self.product.id, "quantity": 1}],
+        }, format="json")
+        self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)

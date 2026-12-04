@@ -86,6 +86,8 @@ class DeliveryAddressCheckView(APIView):
             "valid": res["eligible"],
             "deliveryEligible": res["eligible"],
             "distanceMiles": res["distance_miles"],
+            "latitude": res.get("latitude"),
+            "longitude": res.get("longitude"),
             "maxAllowedMiles": float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0)),
             "distanceMethod": res["method"],
             "matchedAddress": res["matched_address"],
@@ -156,6 +158,17 @@ class CreateCheckoutOrderView(APIView):
             return Response({"error": "Please provide your full name."}, status=status.HTTP_400_BAD_REQUEST)
         if not customer_phone:
             return Response({"error": "Please provide a contact phone number."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Normalize & validate 10-digit US (+1) phone number matching Chicago store format
+        digits_only = "".join(ch for ch in customer_phone if ch.isdigit())
+        if len(digits_only) == 11 and digits_only.startswith("1"):
+            digits_only = digits_only[1:]
+        if len(digits_only) != 10:
+            return Response(
+                {"error": "Please enter a valid 10-digit US phone number (+1 XXX-XXX-XXXX)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        customer_phone = f"+1 ({digits_only[:3]}) {digits_only[3:6]}-{digits_only[6:]}"
 
         # Calculate and validate cart
         calc = PricingEngine.calculate(

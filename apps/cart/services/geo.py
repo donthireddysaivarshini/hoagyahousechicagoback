@@ -242,23 +242,33 @@ class GeoDistanceEngine:
         if explicit_lat is not None and explicit_lon is not None:
             try:
                 lat_f, lon_f = float(explicit_lat), float(explicit_lon)
-                distance = cls.haversine_distance_miles(lat_f, lon_f)
-                return cls._format_result(distance, max_miles, "gps_haversine", "")
+                straight_miles = cls.haversine_distance_miles(lat_f, lon_f)
+                if live_enabled and straight_miles <= max_miles + 1.0:
+                    driving_miles = cls._osrm_driving_miles(lat_f, lon_f)
+                    if driving_miles is not None:
+                        return cls._format_result(
+                            driving_miles, max_miles, "gps_osrm_driving", "", lat_f, lon_f
+                        )
+                return cls._format_result(
+                    straight_miles, max_miles, "gps_haversine", "", lat_f, lon_f
+                )
             except (ValueError, TypeError):
                 pass
 
         query, street, raw_zip = cls._build_address_query(address_data)
-        if not raw_zip and not street:
+        if not raw_zip or not street:
             return {
                 "eligible": False,
                 "distance_miles": 99.9,
+                "latitude": None,
+                "longitude": None,
                 "method": "validation",
                 "matched_address": "",
-                "message": "Please enter a valid Chicago delivery street address and 5-digit ZIP code (within 3.0 miles of 7116 S Yates Blvd).",
+                "message": "Please enter a full Chicago street address (with house number) and 5-digit ZIP code within 3.0 miles of 7116 S Yates Blvd.",
             }
 
         # Check 24h cache first for fast repeated checkout typing
-        cache_key = f"hoagy_geo_v2:{re.sub(r'[^a-z0-9]', '', query.lower())[:120]}"
+        cache_key = f"hoagy_geo_v3:{re.sub(r'[^a-z0-9]', '', query.lower())[:120]}"
         if live_enabled and query:
             cached = cache.get(cache_key)
             if isinstance(cached, dict):
@@ -288,7 +298,7 @@ class GeoDistanceEngine:
                 straight_miles = cls.haversine_distance_miles(g_lat, g_lon)
                 if straight_miles > max_miles + 1.0:
                     result = cls._format_result(
-                        straight_miles, max_miles, f"{geocode_source}_haversine", matched_addr
+                        straight_miles, max_miles, f"{geocode_source}_haversine", matched_addr, g_lat, g_lon
                     )
                     cache.set(cache_key, result, 86400)
                     return result
@@ -297,48 +307,64 @@ class GeoDistanceEngine:
                 driving_miles = cls._osrm_driving_miles(g_lat, g_lon)
                 if driving_miles is not None:
                     result = cls._format_result(
-                        driving_miles, max_miles, f"{geocode_source}_osrm_driving", matched_addr
+                        driving_miles, max_miles, f"{geocode_source}_osrm_driving", matched_addr, g_lat, g_lon
                     )
                     cache.set(cache_key, result, 86400)
                     return result
 
                 est_driving = round(straight_miles * 1.2, 2)
                 result = cls._format_result(
-                    est_driving, max_miles, f"{geocode_source}_estimated_road", matched_addr
+                    est_driving, max_miles, f"{geocode_source}_estimated_road", matched_addr, g_lat, g_lon
                 )
                 cache.set(cache_key, result, 86400)
                 return result
 
-        # Tier C: Strict South Side Chicago 5-digit ZIP fallback (offline / tests / unmatched)
-        if not raw_zip:
+            # When live geocoding is enabled and could not resolve exact street coordinates,
+            # do not blindly trust wide ZIP centroids (a single ZIP can span > 3 miles).
             return {
                 "eligible": False,
                 "distance_miles": 99.9,
-                "method": "zip_required",
+                "latitude": None,
+                "longitude": None,
+                "method": "unverified_street",
                 "matched_address": "",
-                "message": "Please enter a 5-digit Chicago delivery ZIP code within 3.0 miles of 7116 S Yates Blvd (e.g. 60649, 60637, 60617, 60619, 60615).",
+                "message": "Could not verify exact street coordinates for that address. Please enter a complete Chicago street address (e.g. 7300 S Shore Dr, 60649) or use your GPS location.",
             }
 
+        # Tier C: Offline / Unit Test ZIP centroid fallback (only when live geocoding is disabled)
         if raw_zip.isdigit() and len(raw_zip) == 5 and raw_zip in CHICAGO_ZIP_CENTROIDS:
             z_lat, z_lon = CHICAGO_ZIP_CENTROIDS[raw_zip]
             dist = cls.haversine_distance_miles(z_lat, z_lon)
-            return cls._format_result(dist, max_miles, "zip_centroid", f"Chicago, IL {raw_zip}")
+            return cls._format_result(dist, max_miles, "zip_centroid", f"Chicago, IL {raw_zip}", z_lat, z_lon)
 
         return {
             "eligible": False,
             "distance_miles": 99.9,
+            "latitude": None,
+            "longitude": None,
             "method": "zip_out_of_zone",
             "matched_address": "",
             "message": f"We currently deliver only within {max_miles} miles of 7116 S Yates Blvd, Chicago, IL 60649. Postal/ZIP '{raw_zip}' is outside our delivery zone.",
         }
 
     @staticmethod
-    def _format_result(distance_miles: float, max_miles: float, method: str, matched_address: str) -> Dict[str, Any]:
+    def _format_result(
+        distance_miles: float,
+        max_miles: float,
+        method: str,
+        matched_address: str,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        lat_val = round(latitude, 6) if latitude is not None else None
+        lon_val = round(longitude, 6) if longitude is not None else None
         if distance_miles > max_miles:
             addr_hint = f" ({matched_address})" if matched_address else ""
             return {
                 "eligible": False,
                 "distance_miles": distance_miles,
+                "latitude": lat_val,
+                "longitude": lon_val,
                 "method": method,
                 "matched_address": matched_address,
                 "message": (
@@ -350,6 +376,8 @@ class GeoDistanceEngine:
         return {
             "eligible": True,
             "distance_miles": distance_miles,
+            "latitude": lat_val,
+            "longitude": lon_val,
             "method": method,
             "matched_address": matched_address,
             "message": f"Address is {distance_miles} miles away (within {max_miles} mi delivery zone).",
