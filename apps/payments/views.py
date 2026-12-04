@@ -1,24 +1,76 @@
+import json
 import uuid
 from django.conf import settings
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from orders.models import ApplicationOrder
+from orders.serializers import OrderDetailSerializer
 from payments.models import PaymentAttempt
 from payments.adapters import CloverPaymentAdapter
 
 
+def _mark_hosted_order_paid(order, clover_payment: dict, checkout_session_id: str = ""):
+    """
+    Marks a Hosted Checkout PaymentAttempt and ApplicationOrder as confirmed/paid idempotently.
+    """
+    payment_id = clover_payment.get("id", "")
+    clover_order_id = (clover_payment.get("order") or {}).get("id", "") or order.clover_order_id
+    card_tx = clover_payment.get("cardTransaction") or {}
+    card_brand = str(card_tx.get("cardType") or "card").lower()
+    card_last4 = str(card_tx.get("last4") or "")[-4:]
+
+    attempt = None
+    if checkout_session_id:
+        attempt = PaymentAttempt.objects.filter(order=order, source_token=checkout_session_id).first()
+    if attempt is None:
+        attempt = PaymentAttempt.objects.filter(order=order, status="pending").first()
+
+    if attempt:
+        attempt.clover_charge_id = payment_id or attempt.clover_charge_id
+        attempt.status = "succeeded"
+        attempt.card_brand = card_brand or attempt.card_brand
+        attempt.card_last4 = card_last4 or attempt.card_last4
+        attempt.raw_response = clover_payment
+        attempt.save()
+    else:
+        PaymentAttempt.objects.get_or_create(
+            idempotency_key=f"hc-paid-{order.id}-{payment_id or uuid.uuid4().hex[:10]}",
+            defaults={
+                "order": order,
+                "clover_charge_id": payment_id,
+                "source_token": checkout_session_id or "hosted_checkout",
+                "amount_cents": int(order.total_cents),
+                "status": "succeeded",
+                "card_brand": card_brand,
+                "card_last4": card_last4,
+                "raw_response": clover_payment,
+            },
+        )
+
+    if clover_order_id:
+        order.clover_order_id = clover_order_id
+    order.status = "CONFIRMED"
+    order.payment_status = "PAID"
+    order.save(update_fields=["clover_order_id", "status", "payment_status", "updated_at"])
+
+
 class PaymentConfigView(APIView):
     """
-    Returns public configuration for the Clover Hosted iFrame SDK.
+    Returns public payment gateway configuration for Hoagy House Checkout.
     Safe to be called by public frontend.
     """
+    permission_classes = [AllowAny]
+
     def get(self, request):
         return Response({
             "apiAccessKey": getattr(settings, "CLOVER_PUBLIC_KEY", ""),
             "merchantId": getattr(settings, "CLOVER_MERCHANT_ID", "RBTV5BG94XV61"),
             "env": getattr(settings, "CLOVER_ENV", "sandbox"),
             "sdkUrl": getattr(settings, "CLOVER_IFRAME_SDK_URL", "https://checkout.sandbox.dev.clover.com/sdk.js"),
+            "paymentFlow": "hosted_checkout",
+            "hostedCheckoutSupported": True,
             "taxRate": getattr(settings, "CHICAGO_RESTAURANT_TAX_RATE", 0.1025),
             "deliveryRadiusMiles": getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0),
             "deliveryFee": getattr(settings, "LOCAL_DELIVERY_FEE", 3.99),
@@ -161,3 +213,191 @@ class ProcessChargeView(APIView):
                 "error": error_msg or "Card declined by issuing bank.",
                 "code": "card_declined",
             }, status=status.HTTP_400_BAD_REQUEST)
+
+
+class CreateHostedCheckoutView(APIView):
+    """
+    Creates a Clover Hosted Checkout session (supports Cards, Google Pay & Apple Pay on Clover).
+    """
+    permission_classes = [AllowAny]
+    throttle_scope = "payment"
+
+    def post(self, request):
+        order_id = request.data.get("order_id")
+        order_number = request.data.get("order_number")
+        order = None
+        if order_id is not None:
+            order = ApplicationOrder.objects.filter(id=order_id).first()
+        elif order_number:
+            order = ApplicationOrder.objects.filter(order_number__iexact=str(order_number)).first()
+
+        if not order:
+            return Response({"error": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+        if order.payment_status == "PAID":
+            return Response({"error": f"Order {order.order_number} is already paid."}, status=status.HTTP_400_BAD_REQUEST)
+
+        public_https = getattr(settings, "FRONTEND_PUBLIC_HTTPS_URL", "").rstrip("/")
+        success_url = str(request.data.get("success_url") or "")
+        failure_url = str(request.data.get("failure_url") or "")
+        cancel_url = str(request.data.get("cancel_url") or "")
+
+        if public_https.startswith("https://"):
+            if not success_url.startswith("https://"):
+                success_url = f"{public_https}/confirmation?order={order.order_number}"
+            if not failure_url.startswith("https://"):
+                failure_url = f"{public_https}/checkout?clover_status=failed&order={order.order_number}"
+            if not cancel_url.startswith("https://"):
+                cancel_url = f"{public_https}/checkout?clover_status=cancelled&order={order.order_number}"
+
+        adapter = CloverPaymentAdapter()
+        result = adapter.create_hosted_checkout(
+            order=order,
+            success_url=success_url,
+            failure_url=failure_url,
+            cancel_url=cancel_url,
+        )
+
+        if not result.get("success"):
+            return Response(
+                {"success": False, "error": result.get("error_message") or "Could not create Clover checkout session."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        session_id = result.get("checkout_session_id") or uuid.uuid4().hex
+        PaymentAttempt.objects.get_or_create(
+            idempotency_key=f"hc-{order.id}-{session_id[:40]}",
+            defaults={
+                "order": order,
+                "source_token": session_id[:128],
+                "amount_cents": int(order.total_cents),
+                "status": "pending",
+                "raw_response": result.get("raw_response", {}),
+            },
+        )
+
+        return Response({
+            "success": True,
+            "checkoutUrl": result["checkout_url"],
+            "checkoutSessionId": session_id,
+            "hasHttpsRedirect": result.get("has_https_redirect", False),
+            "orderId": order.id,
+            "orderNumber": order.order_number,
+            "env": getattr(settings, "CLOVER_ENV", "sandbox"),
+        }, status=status.HTTP_200_OK)
+
+
+class VerifyHostedCheckoutView(APIView):
+    """
+    Polls or verifies whether a pending Clover Hosted Checkout order has been paid.
+    Safe to poll from client checkout/confirmation views.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        order_id = request.data.get("order_id")
+        order_number = request.data.get("order_number")
+        checkout_session_id = str(request.data.get("checkout_session_id") or "")
+        clover_payment_id = str(request.data.get("clover_payment_id") or request.data.get("paymentId") or "")
+        clover_order_id = str(request.data.get("clover_order_id") or request.data.get("orderId") or "")
+
+        order = None
+        if order_id is not None:
+            order = ApplicationOrder.objects.prefetch_related("items__modifier_snapshots", "payments").filter(id=order_id).first()
+        elif order_number:
+            order = ApplicationOrder.objects.prefetch_related("items__modifier_snapshots", "payments").filter(order_number__iexact=str(order_number)).first()
+
+        if not order:
+            return Response({"error": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if order.payment_status == "PAID":
+            return Response({
+                "paid": True,
+                "status": order.status,
+                "paymentStatus": order.payment_status,
+                "order": OrderDetailSerializer(order).data,
+            }, status=status.HTTP_200_OK)
+
+        min_created_ms = int(order.created_at.timestamp() * 1000)
+        pending_attempt = PaymentAttempt.objects.filter(order=order, status="pending").order_by("-created_at").first()
+        if pending_attempt:
+            min_created_ms = int(pending_attempt.created_at.timestamp() * 1000)
+
+        claimed_ids = set(
+            PaymentAttempt.objects.filter(status="succeeded")
+            .exclude(clover_charge_id__isnull=True)
+            .exclude(clover_charge_id="")
+            .values_list("clover_charge_id", flat=True)
+        )
+
+        adapter = CloverPaymentAdapter()
+        matched_payment = adapter.find_hosted_checkout_payment(
+            order=order,
+            min_created_ms=min_created_ms,
+            claimed_payment_ids=claimed_ids,
+            clover_payment_id=clover_payment_id,
+            clover_order_id=clover_order_id,
+        )
+
+        if matched_payment:
+            _mark_hosted_order_paid(order, matched_payment, checkout_session_id=checkout_session_id)
+            order.refresh_from_db()
+            return Response({
+                "paid": True,
+                "status": order.status,
+                "paymentStatus": order.payment_status,
+                "order": OrderDetailSerializer(order).data,
+            }, status=status.HTTP_200_OK)
+
+        return Response({
+            "paid": False,
+            "status": order.status,
+            "paymentStatus": order.payment_status,
+        }, status=status.HTTP_200_OK)
+
+
+class CloverWebhookView(APIView):
+    """
+    Production webhook receiver for Clover Hosted Checkout notifications.
+    Verifies X-Clover-Hmac-SHA256 using CLOVER_WEBHOOK_SECRET when configured.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        adapter = CloverPaymentAdapter()
+        sig = request.headers.get("X-Clover-Hmac-SHA256", "")
+        if adapter.webhook_secret and not adapter.verify_webhook_signature(request.body, sig):
+            return Response({"error": "Invalid Clover webhook signature."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        try:
+            payload = json.loads(request.body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return Response({"error": "Invalid JSON webhook payload."}, status=status.HTTP_400_BAD_REQUEST)
+
+        payment_id = str(payload.get("paymentId") or payload.get("id") or "")
+        clover_order_id = str(payload.get("orderId") or "")
+        webhook_status = str(payload.get("status") or "").upper()
+
+        if webhook_status not in ("APPROVED", "PAID", "SUCCESS") and not payment_id:
+            return Response({"received": True}, status=status.HTTP_200_OK)
+
+        unpaid_orders = ApplicationOrder.objects.filter(payment_status="UNPAID").order_by("-created_at")[:20]
+        claimed_ids = set(
+            PaymentAttempt.objects.filter(status="succeeded")
+            .exclude(clover_charge_id__isnull=True)
+            .exclude(clover_charge_id="")
+            .values_list("clover_charge_id", flat=True)
+        )
+
+        for order in unpaid_orders:
+            matched_payment = adapter.find_hosted_checkout_payment(
+                order=order,
+                min_created_ms=int(order.created_at.timestamp() * 1000),
+                claimed_payment_ids=claimed_ids,
+                clover_payment_id=payment_id,
+                clover_order_id=clover_order_id,
+            )
+            if matched_payment:
+                _mark_hosted_order_paid(order, matched_payment)
+                return Response({"received": True, "confirmedOrder": order.order_number}, status=status.HTTP_200_OK)
+
+        return Response({"received": True}, status=status.HTTP_200_OK)

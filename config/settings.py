@@ -230,6 +230,8 @@ CLOVER_PRIVATE_TOKEN = os.getenv('CLOVER_PRIVATE_TOKEN', '3c62af5f-1e50-bbb9-b84
 CLOVER_PLATFORM_API_URL = os.getenv('CLOVER_PLATFORM_API_URL', 'https://apisandbox.dev.clover.com')
 CLOVER_ECOMMERCE_API_URL = os.getenv('CLOVER_ECOMMERCE_API_URL', 'https://scl-sandbox.dev.clover.com')
 CLOVER_IFRAME_SDK_URL = os.getenv('CLOVER_IFRAME_SDK_URL', 'https://checkout.sandbox.dev.clover.com/sdk.js')
+CLOVER_WEBHOOK_SECRET = os.getenv('CLOVER_WEBHOOK_SECRET', '')
+FRONTEND_PUBLIC_HTTPS_URL = os.getenv('FRONTEND_PUBLIC_HTTPS_URL', '').rstrip('/')
 ALLOW_MOCK_PAYMENTS = os.getenv('ALLOW_MOCK_PAYMENTS', 'False').lower() == 'true'
 
 # Business Rules
