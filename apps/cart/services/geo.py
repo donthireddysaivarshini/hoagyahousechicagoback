@@ -65,10 +65,10 @@ class GeoDistanceEngine:
             except (ValueError, TypeError):
                 pass
 
-        # Fallback to ZIP code centroid if available
-        zip_code = str(address_data.get("zipCode") or address_data.get("postal_code") or address_data.get("zip") or "").strip()[:5]
-        if zip_code in CHICAGO_ZIP_CENTROIDS:
-            return CHICAGO_ZIP_CENTROIDS[zip_code]
+        # Fallback to ZIP code centroid if available (strictly 5-digit US ZIP)
+        raw_zip = str(address_data.get("zipCode") or address_data.get("postal_code") or address_data.get("zip") or "").strip()
+        if raw_zip.isdigit() and len(raw_zip) == 5 and raw_zip in CHICAGO_ZIP_CENTROIDS:
+            return CHICAGO_ZIP_CENTROIDS[raw_zip]
 
         return None, None
 
@@ -81,11 +81,10 @@ class GeoDistanceEngine:
         lat, lon = cls.resolve_coordinates(address_data)
 
         if lat is None or lon is None:
-            # If coordinates cannot be determined, check if ZIP is in known delivery zips
-            zip_code = str(address_data.get("zipCode") or address_data.get("postal_code") or "").strip()[:5]
-            if zip_code and zip_code not in CHICAGO_ZIP_CENTROIDS:
-                return False, 99.9, f"We currently deliver only within 3.0 miles of 7116 S Yates Blvd (South Shore and surrounding neighborhoods). ZIP {zip_code} is outside our delivery zone."
-            return True, 1.5, "Estimated within delivery zone."
+            raw_zip = str(address_data.get("zipCode") or address_data.get("postal_code") or address_data.get("zip") or "").strip()
+            if not raw_zip:
+                return False, 99.9, "Please enter a 5-digit Chicago delivery ZIP code within 3.0 miles of 7116 S Yates Blvd (e.g. 60649, 60637, 60617, 60619, 60615)."
+            return False, 99.9, f"We currently deliver only within 3.0 miles of 7116 S Yates Blvd, Chicago, IL 60649. Postal/ZIP '{raw_zip}' is outside our delivery zone."
 
         distance = cls.haversine_distance_miles(lat, lon)
 

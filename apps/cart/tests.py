@@ -294,3 +294,37 @@ class CartAPITests(TestCase):
         # Distinct modifier selections must remain 2 separate cart lines!
         self.assertEqual(len(r2.data["items"]), 2)
         self.assertEqual(r2.data["itemCount"], 3)
+
+    def test_foreign_or_empty_zip_rejected_for_delivery(self):
+        res_hyderabad = self.client.post("/api/cart/calculate/", {
+            "fulfillmentType": "DELIVERY",
+            "deliveryAddress": {"street": "Road No 3, Jagadgirigutta, Hyderabad", "zipCode": "500037"},
+            "items": [{"productId": self.product.id, "quantity": 2}],
+        }, format="json")
+        self.assertEqual(res_hyderabad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_hyderabad.data["errorCode"], "OUT_OF_DELIVERY_ZONE")
+        self.assertIn("500037", res_hyderabad.data["message"])
+
+        res_empty = self.client.post("/api/cart/calculate/", {
+            "fulfillmentType": "DELIVERY",
+            "deliveryAddress": {"street": "Unknown", "zipCode": ""},
+            "items": [{"productId": self.product.id, "quantity": 2}],
+        }, format="json")
+        self.assertEqual(res_empty.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_empty.data["errorCode"], "OUT_OF_DELIVERY_ZONE")
+
+    def test_stale_jwt_does_not_break_public_endpoints_but_protects_private(self):
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid.stale.token")
+        # Public endpoints must still work smoothly even when browser holds an expired JWT
+        res_cfg = self.client.get("/api/payments/config/")
+        self.assertEqual(res_cfg.status_code, status.HTTP_200_OK)
+        res_calc = self.client.post("/api/cart/calculate/", {
+            "fulfillmentType": "PICKUP",
+            "items": [{"productId": self.product.id, "quantity": 1}],
+        }, format="json")
+        self.assertEqual(res_calc.status_code, status.HTTP_200_OK)
+        res_coupon = self.client.post("/api/cart/validate-coupon/", {"code": "WELCOME10", "subtotal": 20}, format="json")
+        self.assertEqual(res_coupon.status_code, status.HTTP_200_OK)
+        # Protected endpoints must STILL return 401
+        res_priv = self.client.get("/api/auth/addresses/")
+        self.assertEqual(res_priv.status_code, status.HTTP_401_UNAUTHORIZED)
