@@ -6,6 +6,7 @@ from django.conf import settings
 from django.db.models import F
 from cart.models import Coupon, Cart, CartItem
 from catalog.models import Product, ProductVariant, ModifierOption
+from cart.services.geo import GeoDistanceEngine
 from cart.services.pricing import PricingEngine
 from orders.models import (
     ApplicationOrder,
@@ -67,6 +68,29 @@ class CartCalculateView(APIView):
             )
 
         return Response(calc, status=status.HTTP_200_OK)
+
+
+class DeliveryAddressCheckView(APIView):
+    """
+    Checks whether a street address / ZIP falls within the 3.0-mile driving radius
+    from 7116 S Yates Blvd, Chicago, IL 60649.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        address = request.data.get("deliveryAddress") or request.data.get("delivery_address") or request.data
+        if isinstance(address, str):
+            address = {"street": address}
+        res = GeoDistanceEngine.evaluate_delivery_address(address)
+        return Response({
+            "valid": res["eligible"],
+            "deliveryEligible": res["eligible"],
+            "distanceMiles": res["distance_miles"],
+            "maxAllowedMiles": float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0)),
+            "distanceMethod": res["method"],
+            "matchedAddress": res["matched_address"],
+            "message": res["message"],
+        }, status=status.HTTP_200_OK)
 
 
 class ValidateCouponView(APIView):

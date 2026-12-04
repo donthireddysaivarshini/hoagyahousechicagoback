@@ -198,12 +198,17 @@ class PricingEngine:
         distance_miles = 0.0
         delivery_eligible = True
         delivery_message = ""
+        distance_method = ""
+        matched_address = ""
 
         if fulfillment_type == "DELIVERY":
             delivery_fee_cents = cls.DELIVERY_FEE_CENTS
-            delivery_eligible, distance_miles, delivery_message = GeoDistanceEngine.validate_delivery_radius(
-                delivery_address or {}
-            )
+            geo_eval = GeoDistanceEngine.evaluate_delivery_address(delivery_address or {})
+            delivery_eligible = geo_eval["eligible"]
+            distance_miles = geo_eval["distance_miles"]
+            delivery_message = geo_eval["message"]
+            distance_method = geo_eval["method"]
+            matched_address = geo_eval["matched_address"]
             if not delivery_eligible:
                 warnings.append(delivery_message)
 
@@ -226,6 +231,8 @@ class PricingEngine:
             "validationErrors": validation_errors,
             "fulfillmentType": fulfillment_type,
             "deliveryDistanceMiles": distance_miles,
+            "distanceMethod": distance_method,
+            "matchedAddress": matched_address,
             "maxAllowedMiles": GeoDistanceEngine.MAX_DELIVERY_RADIUS_MILES,
             "deliveryEligible": delivery_eligible,
             "deliveryMessage": delivery_message,

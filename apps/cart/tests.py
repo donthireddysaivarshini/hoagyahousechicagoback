@@ -328,3 +328,48 @@ class CartAPITests(TestCase):
         # Protected endpoints must STILL return 401
         res_priv = self.client.get("/api/auth/addresses/")
         self.assertEqual(res_priv.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_osrm_driving_distance_boundary_enforcement(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+
+        # Simulate US Census matching a Hyde Park point (~2.1 mi straight line, 3.45 mi driving)
+        with override_settings(ENABLE_LIVE_GEOCODING=True):
+            with patch.object(
+                GeoDistanceEngine,
+                "_geocode_us_census",
+                return_value=(41.7850, -87.5950, "5300 S HYDE PARK BLVD, CHICAGO, IL, 60615"),
+            ), patch.object(
+                GeoDistanceEngine,
+                "_osrm_driving_miles",
+                return_value=3.45,
+            ):
+                res = self.client.post("/api/cart/check-address/", {
+                    "street": "5300 S Hyde Park Blvd",
+                    "city": "Chicago",
+                    "state": "IL",
+                    "zipCode": "60615",
+                }, format="json")
+                self.assertEqual(res.status_code, status.HTTP_200_OK)
+                self.assertFalse(res.data["deliveryEligible"])
+                self.assertEqual(res.data["distanceMiles"], 3.45)
+                self.assertEqual(res.data["distanceMethod"], "us_census_osrm_driving")
+
+    def test_nominatim_international_address_rejected(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+
+        with override_settings(ENABLE_LIVE_GEOCODING=True):
+            with patch.object(
+                GeoDistanceEngine,
+                "_geocode_nominatim",
+                return_value=(17.5020, 78.4261, "Jagadgirigutta, Hyderabad, Telangana, India"),
+            ):
+                res = self.client.post("/api/cart/check-address/", {
+                    "street": "Road No 3, Jagadgirigutta, Hyderabad",
+                    "zipCode": "500037",
+                }, format="json")
+                self.assertEqual(res.status_code, status.HTTP_200_OK)
+                self.assertFalse(res.data["deliveryEligible"])
+                self.assertGreater(res.data["distanceMiles"], 7000)
+                self.assertIn("Hyderabad", res.data["matchedAddress"])

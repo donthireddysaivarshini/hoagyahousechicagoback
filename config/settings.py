@@ -237,6 +237,11 @@ CHICAGO_RESTAURANT_TAX_RATE = float(os.getenv('CHICAGO_RESTAURANT_TAX_RATE', '0.
 LOCAL_DELIVERY_RADIUS_MILES = float(os.getenv('LOCAL_DELIVERY_RADIUS_MILES', '3.0'))
 LOCAL_DELIVERY_FEE = float(os.getenv('LOCAL_DELIVERY_FEE', '3.99'))
 
+# Geocoding & Driving Distance Providers (Hybrid: optional Google/Geoapify + free US Census/Nominatim/OSRM)
+ENABLE_LIVE_GEOCODING = os.getenv('ENABLE_LIVE_GEOCODING', 'False' if 'test' in sys.argv else 'True').lower() == 'true'
+GOOGLE_MAPS_API_KEY = os.getenv('GOOGLE_MAPS_API_KEY', '')
+GEOAPIFY_API_KEY = os.getenv('GEOAPIFY_API_KEY', '')
+
 # -----------------------------------------------------------------------------
 # Jazzmin Admin Theme Configuration (Hoagy House Chicago Dark Theme)
 # -----------------------------------------------------------------------------
