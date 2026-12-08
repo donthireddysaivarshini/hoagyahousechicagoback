@@ -384,6 +384,55 @@ class GeoDistanceEngine:
         }
 
     @classmethod
+    def reverse_geocode_coordinates(cls, lat: float, lon: float) -> Dict[str, Any]:
+        """
+        Reverse-geocodes pinned (lat, lon) coordinates using OpenStreetMap Nominatim (or cached result)
+        and evaluates driving distance eligibility from Hoagy House Chicago.
+        """
+        eval_res = cls.evaluate_delivery_address({"latitude": lat, "longitude": lon})
+        cache_key = f"hoagy_revgeo_v1:{round(lat, 5)}:{round(lon, 5)}"
+        rev = cache.get(cache_key)
+        if not isinstance(rev, dict):
+            rev = {"street": "", "city": "", "state": "", "zipCode": "", "matchedAddress": ""}
+            if bool(getattr(settings, "ENABLE_LIVE_GEOCODING", False)):
+                try:
+                    resp = requests.get(
+                        "https://nominatim.openstreetmap.org/reverse",
+                        params={"lat": lat, "lon": lon, "format": "jsonv2", "addressdetails": 1},
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=6,
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        addr = data.get("address") or {}
+                        house = str(addr.get("house_number") or "").strip()
+                        road = str(addr.get("road") or addr.get("pedestrian") or "").strip()
+                        street = f"{house} {road}".strip() or data.get("name") or ""
+                        city = str(addr.get("city") or addr.get("town") or addr.get("suburb") or "").strip()
+                        state = str(addr.get("state") or "").strip()
+                        zip_code = str(addr.get("postcode") or "").split("-")[0].strip()
+                        matched = str(data.get("display_name") or "").strip()
+                        rev = {
+                            "street": street,
+                            "city": city,
+                            "state": state,
+                            "zipCode": zip_code,
+                            "matchedAddress": matched,
+                        }
+                        cache.set(cache_key, rev, 86400)
+                except (requests.RequestException, ValueError):
+                    pass
+
+        return {
+            **eval_res,
+            "street": rev.get("street", ""),
+            "city": rev.get("city", ""),
+            "state": rev.get("state", ""),
+            "zipCode": rev.get("zipCode", ""),
+            "matched_address": rev.get("matchedAddress") or eval_res.get("matched_address", ""),
+        }
+
+    @classmethod
     def validate_delivery_radius(cls, address_data: dict) -> Tuple[bool, float, str]:
         """
         Backward-compatible wrapper returning (is_valid, distance_miles, message).

@@ -395,3 +395,68 @@ class CartAPITests(TestCase):
             "items": [{"productId": self.product.id, "quantity": 1}],
         }, format="json")
         self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+
+    def test_coupon_admin_changelist_renders_percentage_and_fixed_coupons(self):
+        from django.contrib.auth import get_user_model
+        from django.test import Client
+        Coupon.objects.create(
+            code="FIXED5",
+            discount_type="FIXED_AMOUNT",
+            discount_value=5.00,
+            min_order_subtotal_cents=2000,
+        )
+        User = get_user_model()
+        admin_user = User.objects.create_superuser(email="supercoupon@hoagy.com", password="Pass1234!")
+        web = Client()
+        web.force_login(admin_user)
+        resp = web.get("/admin/cart/coupon/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "WELCOME10")
+        self.assertContains(resp, "$5.00 OFF")
+
+    def test_reverse_geocode_endpoint_returns_street_and_eligibility(self):
+        from unittest.mock import patch, MagicMock
+        from django.test import override_settings
+
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "display_name": "7300, South Shore Drive, Chicago, IL, 60649, USA",
+            "address": {
+                "house_number": "7300",
+                "road": "South Shore Drive",
+                "city": "Chicago",
+                "state": "Illinois",
+                "postcode": "60649",
+            },
+        }
+        with override_settings(ENABLE_LIVE_GEOCODING=True):
+            with patch("cart.services.geo.requests.get", return_value=mock_resp):
+                with patch.object(GeoDistanceEngine, "_osrm_driving_miles", return_value=0.45):
+                    res = self.client.post("/api/cart/reverse-geocode/", {
+                        "latitude": 41.76398,
+                        "longitude": -87.56063,
+                    }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertTrue(res.data["deliveryEligible"])
+        self.assertEqual(res.data["street"], "7300 South Shore Drive")
+        self.assertEqual(res.data["zipCode"], "60649")
+
+    def test_guest_order_lookup_by_order_number_and_email(self):
+        created = self.client.post("/api/cart/checkout-order/", {
+            "customer_name": "Guest Orderer",
+            "customer_email": "guest.track@example.com",
+            "customer_phone": "(773) 891-2416",
+            "fulfillment_type": "PICKUP",
+            "items": [{"productId": self.product.id, "quantity": 1}],
+        }, format="json")
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        order_num = created.data["orderNumber"]
+
+        by_num = self.client.get(f"/api/orders/history/?lookup={order_num}")
+        self.assertEqual(by_num.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(by_num.data), 1)
+        self.assertEqual(by_num.data[0]["orderId"], order_num)
+
+        by_email = self.client.get("/api/orders/history/?email=guest.track@example.com")
+        self.assertEqual(by_email.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(by_email.data), 1)

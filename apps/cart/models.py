@@ -28,7 +28,8 @@ class Coupon(models.Model):
         ordering = ["-created_at"]
 
     def __str__(self):
-        val_str = f"{self.discount_value}%" if self.discount_type == "PERCENTAGE" else f"${self.discount_value:.2f}"
+        val = float(self.discount_value or 0)
+        val_str = f"{val:g}%" if self.discount_type == "PERCENTAGE" else f"${val:.2f}"
         return f"{self.code} ({val_str} off)"
 
     def clean(self):

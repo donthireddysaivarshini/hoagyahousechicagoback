@@ -32,21 +32,29 @@ class OrderDetailView(APIView):
 
 class OrderHistoryView(APIView):
     """
-    Lists order history for the currently logged in user, or by email query param.
+    Lists order history for the currently logged in user, or by email / order_number query params for guest lookup.
     """
+    permission_classes = [permissions.AllowAny]
+
     def get(self, request):
-        email = request.query_params.get("email")
-        if request.user.is_authenticated:
+        email = (request.query_params.get("email") or "").strip()
+        lookup = (request.query_params.get("lookup") or request.query_params.get("order_number") or "").strip()
+
+        if lookup:
             orders = ApplicationOrder.objects.filter(
-                models.Q(user=request.user) | models.Q(customer_email__iexact=request.user.email)
+                order_number__iexact=lookup
             ).prefetch_related("items__modifier_snapshots", "payments")
         elif email:
             orders = ApplicationOrder.objects.filter(
                 customer_email__iexact=email
             ).prefetch_related("items__modifier_snapshots", "payments")
+        elif request.user.is_authenticated:
+            orders = ApplicationOrder.objects.filter(
+                models.Q(user=request.user) | models.Q(customer_email__iexact=request.user.email)
+            ).prefetch_related("items__modifier_snapshots", "payments")
         else:
             return Response(
-                {"error": "Please sign in or provide an email to view order history."},
+                {"error": "Please sign in or enter your order number or email to view order history."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 

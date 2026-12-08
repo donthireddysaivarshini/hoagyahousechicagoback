@@ -95,6 +95,39 @@ class DeliveryAddressCheckView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class ReverseGeocodeView(APIView):
+    """
+    Reverse-geocodes pinned map coordinates (lat/lng) via OpenStreetMap Nominatim
+    and returns delivery radius eligibility from 7116 S Yates Blvd.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        raw_lat = request.data.get("latitude") or request.data.get("lat")
+        raw_lon = request.data.get("longitude") or request.data.get("lng") or request.data.get("lon")
+        try:
+            lat = float(raw_lat)
+            lon = float(raw_lon)
+        except (TypeError, ValueError):
+            return Response({"error": "Valid latitude and longitude are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        res = GeoDistanceEngine.reverse_geocode_coordinates(lat, lon)
+        return Response({
+            "valid": res["eligible"],
+            "deliveryEligible": res["eligible"],
+            "distanceMiles": res["distance_miles"],
+            "maxAllowedMiles": float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0)),
+            "latitude": res.get("latitude"),
+            "longitude": res.get("longitude"),
+            "street": res.get("street", ""),
+            "city": res.get("city", ""),
+            "state": res.get("state", ""),
+            "zipCode": res.get("zipCode", ""),
+            "matchedAddress": res.get("matched_address", ""),
+            "message": res["message"],
+        }, status=status.HTTP_200_OK)
+
+
 class ValidateCouponView(APIView):
     """
     Validates a promo coupon code against an optional order subtotal.
