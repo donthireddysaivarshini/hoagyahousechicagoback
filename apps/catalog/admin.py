@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.utils.html import format_html
+from config.admin_mixins import PaginatedAdminMixin
 from catalog.models import (
     Category,
     Product,
@@ -12,7 +13,7 @@ from catalog.models import (
 
 
 @admin.register(Category)
-class CategoryAdmin(admin.ModelAdmin):
+class CategoryAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     list_display = ("image_preview", "name", "slug", "sort_order", "is_active", "show_on_menu", "item_count_display")
     list_display_links = ("image_preview", "name")
     list_editable = ("sort_order", "is_active", "show_on_menu")
@@ -90,7 +91,8 @@ class ProductModifierSettingInline(admin.TabularInline):
 
 
 @admin.register(Product)
-class ProductAdmin(admin.ModelAdmin):
+class ProductAdmin(PaginatedAdminMixin, admin.ModelAdmin):
+    per_page_session_key = "product_admin_per_page"
     list_display = (
         "image_preview",
         "name",
@@ -134,19 +136,6 @@ class ProductAdmin(admin.ModelAdmin):
             "classes": ("collapse",),
         }),
     )
-
-    def changelist_view(self, request, extra_context=None):
-        req_per_page = request.GET.get("per_page")
-        if req_per_page in ("20", "30"):
-            request.session["product_admin_per_page"] = int(req_per_page)
-            q = request.GET.copy()
-            q.pop("per_page", None)
-            request.GET = q
-        active_per_page = request.session.get("product_admin_per_page", 20)
-        self.list_per_page = active_per_page if active_per_page in (20, 30) else 20
-        extra_context = extra_context or {}
-        extra_context["active_per_page"] = self.list_per_page
-        return super().changelist_view(request, extra_context=extra_context)
 
     def variant_count(self, obj):
         cnt = obj.variants.count()
@@ -207,7 +196,7 @@ class ModifierOptionInline(admin.TabularInline):
 
 
 @admin.register(ModifierGroup)
-class ModifierGroupAdmin(admin.ModelAdmin):
+class ModifierGroupAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     list_display = (
         "name",
         "internal_name",
@@ -230,7 +219,7 @@ class ModifierGroupAdmin(admin.ModelAdmin):
 
 
 @admin.register(ModifierOption)
-class ModifierOptionAdmin(admin.ModelAdmin):
+class ModifierOptionAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     list_display = ("image_preview", "name", "modifier_group", "price_cents", "formatted_price", "is_default", "is_available", "sort_order")
     list_display_links = ("image_preview", "name")
     list_editable = ("price_cents", "is_default", "is_available", "sort_order")

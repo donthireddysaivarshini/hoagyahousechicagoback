@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib import admin
 from django.utils.html import format_html
+from config.admin_mixins import PaginatedAdminMixin
 from cart.models import Coupon
 
 
@@ -43,7 +44,7 @@ class CouponAdminForm(forms.ModelForm):
 
 
 @admin.register(Coupon)
-class CouponAdmin(admin.ModelAdmin):
+class CouponAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     form = CouponAdminForm
     list_display = (
         "code",

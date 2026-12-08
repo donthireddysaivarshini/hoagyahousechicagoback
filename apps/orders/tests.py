@@ -278,3 +278,47 @@ class OrderAPITests(TestCase):
         self.assertEqual(detail.data["items"][0]["unitPrice"], 10.0)
         self.assertEqual(detail.data["items"][0]["numericPrice"], 20.0)
         self.assertEqual(detail.data["items"][0]["productId"], prod.id)
+
+    def test_order_admin_inline_status_dropdown_save_and_pagination(self):
+        from django.test import Client
+        from django.urls import reverse
+        admin_user = User.objects.create_superuser(email="ordersadmin@hoagy.com", password="Pass1234!")
+        web = Client()
+        web.force_login(admin_user)
+
+        for url_name in (
+            "admin:orders_applicationorder_changelist",
+            "admin:orders_pickuporderproxy_changelist",
+            "admin:orders_deliveryorderproxy_changelist",
+        ):
+            url = reverse(url_name)
+            res = web.get(url)
+            self.assertEqual(res.status_code, 200)
+            self.assertContains(res, "20 / page")
+            self.assertContains(res, "30 / page")
+
+            res30 = web.get(url + "?per_page=30")
+            self.assertEqual(res30.status_code, 200)
+
+        # Verify inline Save updates order status and API returns new statusLabel for frontend
+        main_url = reverse("admin:orders_applicationorder_changelist")
+        res_save = web.post(
+            main_url,
+            {
+                "form-TOTAL_FORMS": "1",
+                "form-INITIAL_FORMS": "1",
+                "form-MIN_NUM_FORMS": "0",
+                "form-MAX_NUM_FORMS": "1000",
+                "form-0-id": str(self.order.id),
+                "form-0-status": "READY_FOR_PICKUP",
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(res_save.status_code, 302)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "READY_FOR_PICKUP")
+
+        api_res = self.client.get(f"/api/orders/history/?lookup={self.order.order_number}")
+        self.assertEqual(api_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(api_res.data[0]["status"], "READY_FOR_PICKUP")
+        self.assertEqual(api_res.data[0]["statusLabel"], "Ready for Pickup")

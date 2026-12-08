@@ -2,6 +2,7 @@ from urllib.parse import quote_plus
 from django.contrib import admin
 from django.urls import reverse
 from django.utils.html import format_html
+from config.admin_mixins import PaginatedAdminMixin
 from orders.models import (
     ApplicationOrder,
     ApplicationOrderItem,
@@ -37,17 +38,19 @@ class OrderItemInline(admin.TabularInline):
 
 
 @admin.register(ApplicationOrder)
-class ApplicationOrderAdmin(admin.ModelAdmin):
+class ApplicationOrderAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     list_display = (
         "order_number",
         "customer_name",
         "customer_call_link",
         "fulfillment_badge",
-        "status_badge",
+        "status",
         "payment_badge",
         "total_display",
         "created_at",
     )
+    list_display_links = ("order_number",)
+    list_editable = ("status",)
     list_filter = ("status", "payment_status", "fulfillment_type", "created_at")
     search_fields = (
         "order_number",
@@ -243,11 +246,13 @@ class PickupOrderAdmin(ApplicationOrderAdmin):
         "order_number",
         "customer_name",
         "customer_call_link",
-        "status_badge",
+        "status",
         "payment_badge",
         "total_display",
         "created_at",
     )
+    list_display_links = ("order_number",)
+    list_editable = ("status",)
     list_filter = ("status", "payment_status", "created_at")
 
     def get_queryset(self, request):
@@ -262,11 +267,13 @@ class DeliveryOrderAdmin(ApplicationOrderAdmin):
         "customer_call_link",
         "delivery_distance_miles",
         "maps_direction_link",
-        "status_badge",
+        "status",
         "payment_badge",
         "total_display",
         "created_at",
     )
+    list_display_links = ("order_number",)
+    list_editable = ("status",)
     list_filter = ("status", "payment_status", "created_at")
 
     def get_queryset(self, request):

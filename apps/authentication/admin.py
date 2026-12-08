@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
+from config.admin_mixins import PaginatedAdminMixin
 from .models import CustomUser, SavedAddress
 
 
@@ -10,7 +11,7 @@ class SavedAddressInline(admin.TabularInline):
 
 
 @admin.register(CustomUser)
-class CustomUserAdmin(UserAdmin):
+class CustomUserAdmin(PaginatedAdminMixin, UserAdmin):
     model = CustomUser
     list_display = ("email", "full_name", "phone_number", "is_staff", "is_active", "date_joined")
     list_filter = ("is_staff", "is_active", "date_joined")
@@ -34,7 +35,7 @@ class CustomUserAdmin(UserAdmin):
 
 
 @admin.register(SavedAddress)
-class SavedAddressAdmin(admin.ModelAdmin):
+class SavedAddressAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     list_display = ("user", "label", "street_address", "city", "postal_code", "is_default", "created_at")
     list_filter = ("city", "state", "is_default")
     search_fields = ("user__email", "street_address", "postal_code", "delivery_notes")

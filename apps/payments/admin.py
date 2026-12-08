@@ -1,10 +1,11 @@
 from django.contrib import admin, messages
+from config.admin_mixins import PaginatedAdminMixin
 from payments.models import PaymentAttempt
 from payments.adapters import CloverPaymentAdapter
 
 
 @admin.register(PaymentAttempt)
-class PaymentAttemptAdmin(admin.ModelAdmin):
+class PaymentAttemptAdmin(PaginatedAdminMixin, admin.ModelAdmin):
     list_display = (
         "id",
         "order_link",
