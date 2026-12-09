@@ -418,12 +418,30 @@ class GeoDistanceEngine:
                         data = resp.json()
                         addr = data.get("address") or {}
                         house = str(addr.get("house_number") or "").strip()
-                        road = str(addr.get("road") or addr.get("pedestrian") or "").strip()
-                        street = f"{house} {road}".strip() or data.get("name") or ""
-                        city = str(addr.get("city") or addr.get("town") or addr.get("suburb") or "").strip()
+                        road = str(addr.get("road") or addr.get("pedestrian") or addr.get("footway") or "").strip()
+                        locality = str(
+                            addr.get("neighbourhood")
+                            or addr.get("suburb")
+                            or addr.get("quarter")
+                            or addr.get("amenity")
+                            or addr.get("building")
+                            or ""
+                        ).strip()
+                        display = str(data.get("display_name") or "").strip()
+                        short_display = ", ".join(p.strip() for p in display.split(",")[:2] if p.strip())
+                        street = (
+                            f"{house} {road}".strip()
+                            or locality
+                            or str(data.get("name") or "").strip()
+                            or short_display
+                            or f"Pinned ({lat:.5f}, {lon:.5f})"
+                        )
+                        city = str(
+                            addr.get("city") or addr.get("town") or addr.get("village") or addr.get("suburb") or ""
+                        ).strip()
                         state = str(addr.get("state") or "").strip()
                         zip_code = str(addr.get("postcode") or "").split("-")[0].strip()
-                        matched = str(data.get("display_name") or "").strip()
+                        matched = display or street
                         rev = {
                             "street": street,
                             "city": city,
