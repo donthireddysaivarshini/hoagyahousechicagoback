@@ -58,12 +58,14 @@ def _mark_hosted_order_paid(order, clover_payment: dict, checkout_session_id: st
 
 class PaymentConfigView(APIView):
     """
-    Returns public payment gateway configuration for Hoagy House Checkout.
+    Returns public payment & dynamic store pricing configuration for Hoagy House Checkout.
     Safe to be called by public frontend.
     """
     permission_classes = [AllowAny]
 
     def get(self, request):
+        from content.models import SiteSettings
+        pricing_cfg = SiteSettings.get_pricing_config()
         return Response({
             "apiAccessKey": getattr(settings, "CLOVER_PUBLIC_KEY", ""),
             "merchantId": getattr(settings, "CLOVER_MERCHANT_ID", "RBTV5BG94XV61"),
@@ -71,9 +73,11 @@ class PaymentConfigView(APIView):
             "sdkUrl": getattr(settings, "CLOVER_IFRAME_SDK_URL", "https://checkout.sandbox.dev.clover.com/sdk.js"),
             "paymentFlow": "hosted_checkout",
             "hostedCheckoutSupported": True,
-            "taxRate": getattr(settings, "CHICAGO_RESTAURANT_TAX_RATE", 0.1025),
-            "deliveryRadiusMiles": getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0),
-            "deliveryFee": getattr(settings, "LOCAL_DELIVERY_FEE", 3.99),
+            "taxRate": pricing_cfg["tax_rate"],
+            "taxRatePercent": pricing_cfg["tax_rate_percent"],
+            "deliveryRadiusMiles": pricing_cfg["delivery_radius_miles"],
+            "deliveryFee": pricing_cfg["delivery_fee"],
+            "minDeliverySubtotal": pricing_cfg["min_delivery_subtotal"],
         })
 
 

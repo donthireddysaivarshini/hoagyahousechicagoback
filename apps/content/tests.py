@@ -76,3 +76,45 @@ class HomepageContentTests(TestCase):
 
         menu_res = self.client.get("/api/catalog/categories/")
         self.assertEqual(len(menu_res.data), 7)
+
+    def test_dynamic_tax_and_delivery_settings_from_site_settings_admin(self):
+        from catalog.models import Product
+        from django.contrib.auth import get_user_model
+        from django.test import Client
+        from django.urls import reverse
+
+        prod = Product.objects.create(category=self.cats["sandwiches"], name="Dynamic Tax Sub", price_cents=1000)
+
+        User = get_user_model()
+        admin_user = User.objects.create_superuser(email="settingsadmin@hoagy.com", password="Pass1234!")
+        web = Client()
+        web.force_login(admin_user)
+
+        site_obj = SiteSettings.objects.first()
+        change_url = reverse("admin:content_sitesettings_change", args=[site_obj.id])
+        admin_res = web.get(change_url)
+        self.assertEqual(admin_res.status_code, 200)
+        self.assertContains(admin_res, "Tax, Delivery Fee &amp; Radius")
+
+        # Update tax to 8.50%, delivery fee to $5.50, and radius to 4.50 miles directly
+        site_obj.tax_rate_percent = 8.50
+        site_obj.local_delivery_fee_cents = 550
+        site_obj.local_delivery_radius_miles = 4.50
+        site_obj.save()
+
+        cfg_res = self.client.get("/api/v1/payments/config/")
+        self.assertEqual(cfg_res.status_code, 200)
+        self.assertEqual(cfg_res.data["taxRatePercent"], 8.5)
+        self.assertEqual(cfg_res.data["deliveryFee"], 5.5)
+        self.assertEqual(cfg_res.data["deliveryRadiusMiles"], 4.5)
+
+        calc_res = self.client.post("/api/cart/calculate/", {
+            "fulfillmentType": "DELIVERY",
+            "deliveryAddress": {"street": "7116 S Yates Blvd", "zipCode": "60649"},
+            "items": [{"productId": prod.id, "quantity": 1}],
+        }, format="json")
+        self.assertEqual(calc_res.status_code, 200)
+        self.assertEqual(calc_res.data["summary"]["taxRatePercentage"], 8.5)
+        self.assertEqual(calc_res.data["summary"]["taxCents"], 85)
+        self.assertEqual(calc_res.data["summary"]["deliveryFeeCents"], 550)
+        self.assertEqual(calc_res.data["maxAllowedMiles"], 4.5)

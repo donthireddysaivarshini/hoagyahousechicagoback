@@ -22,12 +22,63 @@ class SiteSettings(models.Model):
     doordash_url = models.URLField(max_length=1000, blank=True)
     ubereats_url = models.URLField(max_length=500, default="https://www.ubereats.com")
 
+    # Dynamic Pricing & Delivery Rules (editable in Django Admin)
+    tax_rate_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=10.25,
+        help_text="Meal tax percentage (e.g. 10.25 for 10.25%)",
+    )
+    local_delivery_fee_cents = models.PositiveIntegerField(
+        default=399,
+        help_text="Local delivery fee in cents (e.g. 399 = $3.99)",
+    )
+    local_delivery_radius_miles = models.DecimalField(
+        max_digits=4,
+        decimal_places=2,
+        default=3.00,
+        help_text="Maximum driving miles for local delivery (default 3.00)",
+    )
+    min_delivery_subtotal_cents = models.PositiveIntegerField(
+        default=1500,
+        help_text="Minimum order subtotal in cents for delivery (e.g. 1500 = $15.00)",
+    )
+
     class Meta:
         verbose_name = "Site Settings & Hours"
         verbose_name_plural = "Site Settings & Hours"
 
     def __str__(self):
         return f"{self.brand_name} Settings"
+
+    @classmethod
+    def get_pricing_config(cls) -> dict:
+        """
+        Reads dynamic tax rate, delivery fee, delivery radius, and minimum delivery subtotal
+        from the active SiteSettings record, falling back to settings.py defaults.
+        """
+        from django.conf import settings as django_settings
+        obj = cls.objects.first()
+        if obj:
+            tax_pct = float(obj.tax_rate_percent or 0)
+            fee_cents = int(obj.local_delivery_fee_cents or 0)
+            radius_miles = float(obj.local_delivery_radius_miles or 0)
+            min_sub_cents = int(obj.min_delivery_subtotal_cents or 0)
+        else:
+            tax_pct = round(float(getattr(django_settings, "CHICAGO_RESTAURANT_TAX_RATE", 0.1025)) * 100.0, 2)
+            fee_cents = int(round(float(getattr(django_settings, "LOCAL_DELIVERY_FEE", 3.99)) * 100))
+            radius_miles = float(getattr(django_settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0))
+            min_sub_cents = 1500
+
+        return {
+            "tax_rate": tax_pct / 100.0,
+            "tax_rate_percent": round(tax_pct, 2),
+            "delivery_fee_cents": fee_cents,
+            "delivery_fee": round(fee_cents / 100.0, 2),
+            "delivery_radius_miles": round(radius_miles, 2),
+            "min_delivery_subtotal_cents": min_sub_cents,
+            "min_delivery_subtotal": round(min_sub_cents / 100.0, 2),
+        }
 
 
 class HomepageHero(models.Model):

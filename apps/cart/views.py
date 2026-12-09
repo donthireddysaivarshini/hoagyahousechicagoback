@@ -81,14 +81,16 @@ class DeliveryAddressCheckView(APIView):
         address = request.data.get("deliveryAddress") or request.data.get("delivery_address") or request.data
         if isinstance(address, str):
             address = {"street": address}
-        res = GeoDistanceEngine.evaluate_delivery_address(address)
+        from content.models import SiteSettings
+        max_miles = SiteSettings.get_pricing_config()["delivery_radius_miles"]
+        res = GeoDistanceEngine.evaluate_delivery_address(address, max_miles=max_miles)
         return Response({
             "valid": res["eligible"],
             "deliveryEligible": res["eligible"],
             "distanceMiles": res["distance_miles"],
             "latitude": res.get("latitude"),
             "longitude": res.get("longitude"),
-            "maxAllowedMiles": float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0)),
+            "maxAllowedMiles": max_miles,
             "distanceMethod": res["method"],
             "matchedAddress": res["matched_address"],
             "message": res["message"],
@@ -111,12 +113,14 @@ class ReverseGeocodeView(APIView):
         except (TypeError, ValueError):
             return Response({"error": "Valid latitude and longitude are required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        from content.models import SiteSettings
+        max_miles = SiteSettings.get_pricing_config()["delivery_radius_miles"]
         res = GeoDistanceEngine.reverse_geocode_coordinates(lat, lon)
         return Response({
             "valid": res["eligible"],
             "deliveryEligible": res["eligible"],
             "distanceMiles": res["distance_miles"],
-            "maxAllowedMiles": float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", 3.0)),
+            "maxAllowedMiles": max_miles,
             "latitude": res.get("latitude"),
             "longitude": res.get("longitude"),
             "street": res.get("street", ""),

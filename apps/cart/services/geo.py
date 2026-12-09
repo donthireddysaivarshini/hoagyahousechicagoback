@@ -227,13 +227,25 @@ class GeoDistanceEngine:
         return None, None
 
     @classmethod
-    def evaluate_delivery_address(cls, address_data: Optional[dict]) -> Dict[str, Any]:
+    def _get_max_radius_miles(cls, override_miles: Optional[float] = None) -> float:
+        if override_miles is not None:
+            return float(override_miles)
+        try:
+            from content.models import SiteSettings
+            return float(SiteSettings.get_pricing_config()["delivery_radius_miles"])
+        except Exception:
+            return float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", MAX_DELIVERY_RADIUS_MILES))
+
+    @classmethod
+    def evaluate_delivery_address(
+        cls, address_data: Optional[dict], max_miles: Optional[float] = None
+    ) -> Dict[str, Any]:
         """
         Full multi-tier delivery radius evaluation returning eligibility, distance in miles,
         method used, matched formatted address, and user-facing feedback.
         """
         address_data = address_data if isinstance(address_data, dict) else {}
-        max_miles = float(getattr(settings, "LOCAL_DELIVERY_RADIUS_MILES", MAX_DELIVERY_RADIUS_MILES))
+        max_miles = cls._get_max_radius_miles(max_miles)
         live_enabled = bool(getattr(settings, "ENABLE_LIVE_GEOCODING", False))
 
         # 1. Explicit GPS coordinates passed by client

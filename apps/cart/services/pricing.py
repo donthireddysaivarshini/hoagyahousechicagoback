@@ -190,10 +190,13 @@ class PricingEngine:
 
         subtotal_after_discount_cents = max(0, subtotal_cents - discount_cents)
 
-        # 3. Chicago Food & Beverage Tax (10.25%)
-        tax_cents = int(round(subtotal_after_discount_cents * cls.CHICAGO_TAX_RATE))
+        # 3. Dynamic Municipal Food Tax & Delivery Settings from SiteSettings (Admin)
+        from content.models import SiteSettings
+        pricing_cfg = SiteSettings.get_pricing_config()
+        tax_rate = pricing_cfg["tax_rate"]
+        tax_cents = int(round(subtotal_after_discount_cents * tax_rate))
 
-        # 4. Delivery Fee & 3-Mile Geo Boundary Enforcement
+        # 4. Delivery Fee & Geo Boundary Enforcement
         delivery_fee_cents = 0
         distance_miles = 0.0
         delivery_eligible = True
@@ -202,10 +205,14 @@ class PricingEngine:
         matched_address = ""
         delivery_lat = None
         delivery_lon = None
+        max_radius_miles = pricing_cfg["delivery_radius_miles"]
+        min_delivery_cents = pricing_cfg["min_delivery_subtotal_cents"]
 
         if fulfillment_type == "DELIVERY":
-            delivery_fee_cents = cls.DELIVERY_FEE_CENTS
-            geo_eval = GeoDistanceEngine.evaluate_delivery_address(delivery_address or {})
+            delivery_fee_cents = pricing_cfg["delivery_fee_cents"]
+            geo_eval = GeoDistanceEngine.evaluate_delivery_address(
+                delivery_address or {}, max_miles=max_radius_miles
+            )
             delivery_eligible = geo_eval["eligible"]
             distance_miles = geo_eval["distance_miles"]
             delivery_message = geo_eval["message"]
@@ -217,9 +224,9 @@ class PricingEngine:
                 warnings.append(delivery_message)
 
             # Minimum subtotal check for delivery
-            if subtotal_cents < cls.MINIMUM_DELIVERY_SUBTOTAL_CENTS and subtotal_cents > 0:
+            if subtotal_cents < min_delivery_cents and subtotal_cents > 0:
                 warnings.append(
-                    f"Delivery orders require a minimum subtotal of ${cls.MINIMUM_DELIVERY_SUBTOTAL_CENTS / 100:.2f}."
+                    f"Delivery orders require a minimum subtotal of ${min_delivery_cents / 100:.2f}."
                 )
 
         # 5. Tips & Grand Total
@@ -239,7 +246,7 @@ class PricingEngine:
             "deliveryLongitude": delivery_lon,
             "distanceMethod": distance_method,
             "matchedAddress": matched_address,
-            "maxAllowedMiles": GeoDistanceEngine.MAX_DELIVERY_RADIUS_MILES,
+            "maxAllowedMiles": max_radius_miles,
             "deliveryEligible": delivery_eligible,
             "deliveryMessage": delivery_message,
             "summary": {
@@ -250,8 +257,8 @@ class PricingEngine:
                 "couponCode": coupon_obj.code if (coupon_obj and discount_cents > 0) else None,
                 "subtotalAfterDiscountCents": subtotal_after_discount_cents,
                 "subtotalAfterDiscount": round(subtotal_after_discount_cents / 100.0, 2),
-                "taxRate": cls.CHICAGO_TAX_RATE,
-                "taxRatePercentage": round(cls.CHICAGO_TAX_RATE * 100, 2),
+                "taxRate": tax_rate,
+                "taxRatePercentage": pricing_cfg["tax_rate_percent"],
                 "taxCents": tax_cents,
                 "taxAmount": round(tax_cents / 100.0, 2),
                 "deliveryFeeCents": delivery_fee_cents,

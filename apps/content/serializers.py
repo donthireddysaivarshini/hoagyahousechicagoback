@@ -10,6 +10,12 @@ from catalog.serializers import _build_media_url
 
 
 class SiteSettingsSerializer(serializers.ModelSerializer):
+    taxRate = serializers.SerializerMethodField()
+    taxRatePercent = serializers.FloatField(source="tax_rate_percent", read_only=True)
+    deliveryFee = serializers.SerializerMethodField()
+    deliveryRadiusMiles = serializers.FloatField(source="local_delivery_radius_miles", read_only=True)
+    minDeliverySubtotal = serializers.SerializerMethodField()
+
     class Meta:
         model = SiteSettings
         fields = [
@@ -24,7 +30,21 @@ class SiteSettingsSerializer(serializers.ModelSerializer):
             "sunday_hours",
             "doordash_url",
             "ubereats_url",
+            "taxRate",
+            "taxRatePercent",
+            "deliveryFee",
+            "deliveryRadiusMiles",
+            "minDeliverySubtotal",
         ]
+
+    def get_taxRate(self, obj):
+        return round(float(obj.tax_rate_percent or 0) / 100.0, 6)
+
+    def get_deliveryFee(self, obj):
+        return round((obj.local_delivery_fee_cents or 0) / 100.0, 2)
+
+    def get_minDeliverySubtotal(self, obj):
+        return round((obj.min_delivery_subtotal_cents or 0) / 100.0, 2)
 
 
 class HomepageHeroSerializer(serializers.ModelSerializer):

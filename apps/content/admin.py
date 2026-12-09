@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin
 from django.utils.html import format_html
 from content.models import (
@@ -9,9 +10,95 @@ from content.models import (
 )
 
 
+class SiteSettingsAdminForm(forms.ModelForm):
+    delivery_fee_dollars = forms.DecimalField(
+        label="Delivery Fee ($)",
+        min_value=0,
+        decimal_places=2,
+        help_text="Local delivery fee in dollars (e.g. 3.99 for $3.99).",
+    )
+    min_delivery_dollars = forms.DecimalField(
+        label="Min Delivery Order ($)",
+        min_value=0,
+        decimal_places=2,
+        help_text="Minimum order subtotal in dollars for delivery (e.g. 15.00).",
+    )
+
+    class Meta:
+        model = SiteSettings
+        fields = (
+            "brand_name",
+            "tagline",
+            "phone_display",
+            "phone_href",
+            "email",
+            "address_line",
+            "mon_thu_hours",
+            "fri_sat_hours",
+            "sunday_hours",
+            "doordash_url",
+            "ubereats_url",
+            "tax_rate_percent",
+            "delivery_fee_dollars",
+            "local_delivery_radius_miles",
+            "min_delivery_dollars",
+        )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance and self.instance.pk:
+            self.fields["delivery_fee_dollars"].initial = round(self.instance.local_delivery_fee_cents / 100.0, 2)
+            self.fields["min_delivery_dollars"].initial = round(self.instance.min_delivery_subtotal_cents / 100.0, 2)
+        else:
+            self.fields["delivery_fee_dollars"].initial = 3.99
+            self.fields["min_delivery_dollars"].initial = 15.00
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        instance.local_delivery_fee_cents = int(round(float(self.cleaned_data.get("delivery_fee_dollars") or 0) * 100))
+        instance.min_delivery_subtotal_cents = int(round(float(self.cleaned_data.get("min_delivery_dollars") or 0) * 100))
+        if commit:
+            instance.save()
+        return instance
+
+
 @admin.register(SiteSettings)
 class SiteSettingsAdmin(admin.ModelAdmin):
-    list_display = ("brand_name", "phone_display", "address_line", "sunday_hours")
+    form = SiteSettingsAdminForm
+    list_display = (
+        "brand_name",
+        "tax_rate_display",
+        "delivery_fee_display",
+        "local_delivery_radius_miles",
+        "phone_display",
+    )
+    fieldsets = (
+        ("Tax, Delivery Fee & Radius (Live Checkout)", {
+            "fields": (
+                "tax_rate_percent",
+                "delivery_fee_dollars",
+                "local_delivery_radius_miles",
+                "min_delivery_dollars",
+            )
+        }),
+        ("Store Identity & Contact", {
+            "fields": ("brand_name", "tagline", "phone_display", "phone_href", "email", "address_line")
+        }),
+        ("Store Hours", {
+            "fields": ("mon_thu_hours", "fri_sat_hours", "sunday_hours")
+        }),
+        ("External Ordering Links", {
+            "fields": ("doordash_url", "ubereats_url")
+        }),
+    )
+
+    def tax_rate_display(self, obj):
+        return f"{float(obj.tax_rate_percent or 0):g}%"
+    tax_rate_display.short_description = "Meal Tax"
+
+    def delivery_fee_display(self, obj):
+        return f"${obj.local_delivery_fee_cents / 100:.2f}"
+    delivery_fee_display.short_description = "Delivery Fee"
 
     def has_add_permission(self, request):
         return SiteSettings.objects.count() == 0

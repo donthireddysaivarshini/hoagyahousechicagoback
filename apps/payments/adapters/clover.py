@@ -272,15 +272,18 @@ class CloverPaymentAdapter(PaymentGatewayInterface):
                 "unitQty": 1,
             })
 
+        from content.models import SiteSettings
+        cfg = SiteSettings.get_pricing_config()
+
         if int(order.tax_cents) > 0:
             line_items.append({
-                "name": "Chicago Restaurant Meal Tax (10.25%)",
+                "name": f"Chicago Restaurant Meal Tax ({cfg['tax_rate_percent']:g}%)",
                 "price": int(order.tax_cents),
                 "unitQty": 1,
             })
         if int(order.delivery_fee_cents) > 0:
             line_items.append({
-                "name": "Local Delivery Fee (within 3 miles)",
+                "name": f"Local Delivery Fee (within {cfg['delivery_radius_miles']:g} miles)",
                 "price": int(order.delivery_fee_cents),
                 "unitQty": 1,
             })
