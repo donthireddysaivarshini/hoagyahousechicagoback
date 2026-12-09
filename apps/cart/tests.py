@@ -460,3 +460,27 @@ class CartAPITests(TestCase):
         by_email = self.client.get("/api/orders/history/?email=guest.track@example.com")
         self.assertEqual(by_email.status_code, status.HTTP_200_OK)
         self.assertEqual(len(by_email.data), 1)
+
+    def test_session_cookie_with_frontend_origin_does_not_fail_csrf(self):
+        from django.contrib.auth import get_user_model
+        from django.test import Client
+        import json
+
+        User = get_user_model()
+        admin_user = User.objects.create_superuser(email="csrfadmin@hoagy.com", password="Pass1234!")
+        web = Client(enforce_csrf_checks=True)
+        web.force_login(admin_user)
+
+        res = web.post(
+            "/api/cart/checkout-order/",
+            data=json.dumps({
+                "customer_name": "CSRF Tester",
+                "customer_email": "csrf@test.com",
+                "customer_phone": "(773) 891-2416",
+                "fulfillment_type": "PICKUP",
+                "items": [{"productId": self.product.id, "quantity": 1}],
+            }),
+            content_type="application/json",
+            HTTP_ORIGIN="http://localhost:5175",
+        )
+        self.assertEqual(res.status_code, 201)

@@ -160,7 +160,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'authentication.jwt_auth.SafeJWTAuthentication',
-        'rest_framework.authentication.SessionAuthentication',
+        'authentication.jwt_auth.CsrfExemptSessionAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.AllowAny',
@@ -213,7 +213,7 @@ SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
 SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin-allow-popups"
 ALLOW_MOCK_AUTH = False
 
-# CORS configuration
+# CORS & CSRF Trusted Origins configuration
 CORS_ALLOWED_ORIGINS = [
     origin.strip() for origin in os.getenv(
         'CORS_ALLOWED_ORIGINS',
@@ -221,6 +221,15 @@ CORS_ALLOWED_ORIGINS = [
     ).split(',') if origin.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+CSRF_TRUSTED_ORIGINS = list({
+    *CORS_ALLOWED_ORIGINS,
+    *[
+        origin.strip() for origin in os.getenv(
+            'CSRF_TRUSTED_ORIGINS',
+            'http://localhost:5173,http://127.0.0.1:5173,http://localhost:5175,http://127.0.0.1:5175,https://hoagyhousechicago.com'
+        ).split(',') if origin.strip()
+    ],
+})
 
 # Clover Sandbox Configuration
 CLOVER_ENV = os.getenv('CLOVER_ENV', 'sandbox')

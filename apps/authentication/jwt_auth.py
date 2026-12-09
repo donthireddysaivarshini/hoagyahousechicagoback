@@ -1,3 +1,4 @@
+from rest_framework.authentication import SessionAuthentication
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken, TokenError
 
@@ -15,3 +16,14 @@ class SafeJWTAuthentication(JWTAuthentication):
             return super().authenticate(request)
         except (InvalidToken, AuthenticationFailed, TokenError):
             return None
+
+
+class CsrfExemptSessionAuthentication(SessionAuthentication):
+    """
+    Allows browser clients (like React SPA on a different origin/port) that may
+    carry a Django Admin sessionid cookie to interact with REST APIs without
+    failing CSRF checks on JWT/public endpoints.
+    """
+
+    def enforce_csrf(self, request):
+        return None
