@@ -121,17 +121,27 @@ class Command(BaseCommand):
         ]
 
         created_count = 0
+        updated_links = 0
         for d in deals_defs:
-            _, created = DealItem.objects.get_or_create(
+            obj, created = DealItem.objects.get_or_create(
                 deal_category=d["deal_category"],
                 title=d["title"],
                 defaults=d,
             )
             if created:
                 created_count += 1
+            else:
+                changed_fields = []
+                for fk_field in ("target_category", "linked_product", "coupon"):
+                    if getattr(obj, f"{fk_field}_id", None) is None and d.get(fk_field) is not None:
+                        setattr(obj, fk_field, d[fk_field])
+                        changed_fields.append(fk_field)
+                if changed_fields:
+                    obj.save(update_fields=[*changed_fields, "updated_at"])
+                    updated_links += 1
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"Deals seed complete. Categories: {DealCategory.objects.count()}, Deals: {DealItem.objects.count()} (created {created_count})."
+                f"Deals seed complete. Categories: {DealCategory.objects.count()}, Deals: {DealItem.objects.count()} (created {created_count}, linked {updated_links})."
             )
         )
