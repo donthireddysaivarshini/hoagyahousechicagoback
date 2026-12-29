@@ -23,6 +23,8 @@ class PricingEngine:
         delivery_address: Optional[Any] = None,
         coupon_code: Optional[str] = None,
         tip_amount: float = 0.0,
+        user: Optional[Any] = None,
+        reward_redemptions: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Executes complete cart calculation and boundary validation.
@@ -169,7 +171,93 @@ class PricingEngine:
                     for m in modifiers
                 ],
                 "specialInstructions": item.get("specialInstructions", ""),
+                "isLoyaltyReward": False,
+                "loyaltyRewardId": None,
+                "pointsRedeemed": 0,
             })
+
+        # 1B. Process Optional Loyalty Reward Redemptions (Base/Variant Free, Paid Extras Normal)
+        from loyalty.services import LoyaltyError, LoyaltyService
+        loyalty_cfg = LoyaltyService.get_settings()
+        total_points_redeemed = 0
+        reward_objects_used = []
+
+        if reward_redemptions:
+            try:
+                resolved_rewards, total_points_redeemed = LoyaltyService.validate_redemptions_for_user(
+                    user=user,
+                    reward_requests=reward_redemptions,
+                    has_paid_items=len(validated_items) > 0,
+                    settings_obj=loyalty_cfg,
+                )
+                for reward, clean_mod_ids in resolved_rewards:
+                    product = reward.product
+                    variant_obj = reward.variant
+                    if variant_obj is None and product.variants.exists():
+                        variant_obj = (
+                            product.variants.filter(is_default=True, is_available=True).first()
+                            or product.variants.filter(is_available=True).first()
+                        )
+                    variant_name = variant_obj.name if variant_obj else ""
+
+                    if clean_mod_ids:
+                        requested_mods = list(
+                            ModifierOption.objects.select_related("modifier_group").filter(id__in=clean_mod_ids)
+                        )
+                        unavailable = [m for m in requested_mods if not m.is_available]
+                        if unavailable:
+                            bad_names = ", ".join(m.name for m in unavailable)
+                            msg = f"Selected reward option(s) are currently unavailable: {bad_names}."
+                            warnings.append(msg)
+                            validation_errors.append(msg)
+                        modifiers = [m for m in requested_mods if m.is_available]
+                    else:
+                        modifiers = []
+
+                    # Enforce paid extras unless admin configured free_reward_includes_paid_modifiers=True
+                    mod_extra_cents = (
+                        0
+                        if loyalty_cfg.free_reward_includes_paid_modifiers
+                        else sum(m.price_cents for m in modifiers)
+                    )
+                    subtotal_cents += mod_extra_cents
+                    reward_objects_used.append(reward)
+
+                    validated_items.append({
+                        "productId": product.id,
+                        "name": f"{reward.name} ({product.name})" if reward.name.lower() != product.name.lower() else reward.name,
+                        "imageUrl": (
+                            reward.custom_image.url
+                            if reward.custom_image
+                            else (product.image.url if product.image else (product.img or ""))
+                        ),
+                        "variantId": variant_obj.id if variant_obj else None,
+                        "variantName": variant_name,
+                        "basePriceCents": 0,
+                        "unitPriceCents": mod_extra_cents,
+                        "unitPrice": round(mod_extra_cents / 100.0, 2),
+                        "quantity": 1,
+                        "lineTotalCents": mod_extra_cents,
+                        "lineTotal": round(mod_extra_cents / 100.0, 2),
+                        "modifiers": [
+                            {
+                                "id": m.id,
+                                "groupName": m.modifier_group.name if m.modifier_group else "",
+                                "name": m.name,
+                                "priceCents": 0 if loyalty_cfg.free_reward_includes_paid_modifiers else m.price_cents,
+                                "priceAdjustment": 0.0 if loyalty_cfg.free_reward_includes_paid_modifiers else m.price_adjustment,
+                            }
+                            for m in modifiers
+                        ],
+                        "specialInstructions": "",
+                        "isLoyaltyReward": True,
+                        "loyaltyRewardId": reward.id,
+                        "pointsRedeemed": reward.points_required,
+                    })
+            except LoyaltyError as exc:
+                err_msg = str(exc.message if hasattr(exc, "message") else exc)
+                warnings.append(err_msg)
+                validation_errors.append(err_msg)
 
         # 2. Coupon Validation & Discount
         discount_cents = 0
@@ -224,7 +312,8 @@ class PricingEngine:
                 warnings.append(delivery_message)
 
             # Minimum subtotal check for delivery
-            if subtotal_cents < min_delivery_cents and subtotal_cents > 0:
+            has_any_items = len(validated_items) > 0
+            if has_any_items and subtotal_cents < min_delivery_cents:
                 warnings.append(
                     f"Delivery orders require a minimum subtotal of ${min_delivery_cents / 100:.2f}."
                 )
@@ -233,11 +322,29 @@ class PricingEngine:
         tip_cents = max(0, int(round(float(tip_amount or 0.0) * 100)))
         grand_total_cents = subtotal_after_discount_cents + tax_cents + delivery_fee_cents + tip_cents
 
+        # 6. Server-side Loyalty Points Preview
+        is_auth = bool(user and getattr(user, "is_authenticated", False))
+        if not loyalty_cfg.earn_points_on_reward_orders and total_points_redeemed > 0:
+            loyalty_eligible_cents = 0
+        elif loyalty_cfg.eligible_spend_basis == "SUBTOTAL_BEFORE_DISCOUNT":
+            loyalty_eligible_cents = subtotal_cents
+        elif loyalty_cfg.eligible_spend_basis == "GRAND_TOTAL":
+            loyalty_eligible_cents = grand_total_cents
+        else:
+            loyalty_eligible_cents = subtotal_after_discount_cents
+
+        points_to_earn = LoyaltyService.calculate_points_for_spend(loyalty_eligible_cents, loyalty_cfg)
+        current_balance = (
+            LoyaltyService.get_or_create_account(user, lock=False).current_balance
+            if is_auth
+            else 0
+        )
+
         return {
             "valid": (
                 delivery_eligible
                 and len(validation_errors) == 0
-                and (len(validated_items) > 0 or len(items_data) == 0)
+                and (len(validated_items) > 0 or (len(items_data) == 0 and not reward_redemptions))
             ),
             "validationErrors": validation_errors,
             "fulfillmentType": fulfillment_type,
@@ -269,6 +376,18 @@ class PricingEngine:
                 "grandTotal": round(grand_total_cents / 100.0, 2),
                 "suggestedTips": [2.00, 3.00, 5.00],
             },
+            "loyalty": {
+                "isEnabled": loyalty_cfg.is_enabled,
+                "isAuthenticated": is_auth,
+                "pointsPerDollar": loyalty_cfg.points_per_dollar,
+                "eligibleSpendCents": loyalty_eligible_cents,
+                "pointsToEarn": points_to_earn if is_auth else 0,
+                "potentialGuestPoints": points_to_earn,
+                "pointsRedeemed": total_points_redeemed,
+                "currentBalance": current_balance,
+                "balanceAfterOrder": max(0, current_balance - total_points_redeemed + (points_to_earn if is_auth else 0)),
+            },
+            "rewardObjects": reward_objects_used,
             "items": validated_items,
             "itemCount": sum(i["quantity"] for i in validated_items),
             "warnings": warnings,

@@ -62,6 +62,7 @@ class SavedAddressSerializer(serializers.ModelSerializer):
 class UserProfileSerializer(serializers.ModelSerializer):
     saved_addresses = SavedAddressSerializer(many=True, read_only=True)
     order_count = serializers.SerializerMethodField()
+    loyalty = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -75,13 +76,23 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "date_joined",
             "saved_addresses",
             "order_count",
+            "loyalty",
         ]
-        read_only_fields = ["id", "email", "is_staff", "date_joined", "saved_addresses", "order_count"]
+        read_only_fields = ["id", "email", "is_staff", "date_joined", "saved_addresses", "order_count", "loyalty"]
 
     def get_order_count(self, obj):
         if hasattr(obj, "orders"):
             return obj.orders.count()
         return 0
+
+    def get_loyalty(self, obj):
+        from loyalty.services import LoyaltyService
+        account = LoyaltyService.get_or_create_account(obj, lock=False)
+        return {
+            "currentBalance": account.current_balance,
+            "lifetimeEarned": account.lifetime_earned,
+            "lifetimeRedeemed": account.lifetime_redeemed,
+        }
 
 
 class GoogleAuthSerializer(serializers.Serializer):

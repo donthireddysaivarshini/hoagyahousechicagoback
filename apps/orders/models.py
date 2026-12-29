@@ -68,6 +68,8 @@ class ApplicationOrder(models.Model):
     coupon_code_snapshot = models.CharField(max_length=64, blank=True)
     tip_cents = models.PositiveIntegerField(default=0)
     total_cents = models.PositiveIntegerField(default=0)
+    points_earned = models.PositiveIntegerField(default=0)
+    points_redeemed = models.PositiveIntegerField(default=0)
 
     status = models.CharField(max_length=24, choices=STATUS_CHOICES, default="RECEIVED", db_index=True)
     payment_status = models.CharField(max_length=24, choices=PAYMENT_STATUS_CHOICES, default="UNPAID", db_index=True)
@@ -182,7 +184,8 @@ class ApplicationOrder(models.Model):
         ])
 
         for item in self.items.all():
-            lines.append(f"{item.quantity:>2}x   {item.item_name:<32} ${item.line_total_cents / 100:>6.2f}")
+            reward_tag = " [FREE REWARD]" if item.is_loyalty_reward else ""
+            lines.append(f"{item.quantity:>2}x   {(item.item_name + reward_tag):<32} ${item.line_total_cents / 100:>6.2f}")
             if item.modifiers_summary:
                 for mod in item.modifiers_summary.split(", "):
                     lines.append(f"      - {mod}")
@@ -219,10 +222,19 @@ class ApplicationOrderItem(models.Model):
     modifiers_summary = models.TextField(blank=True)
     line_total_cents = models.PositiveIntegerField(default=0)
     product_img = models.CharField(max_length=500, blank=True)
+    is_loyalty_reward = models.BooleanField(default=False)
+    loyalty_reward = models.ForeignKey(
+        "loyalty.LoyaltyReward",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    points_redeemed = models.PositiveIntegerField(default=0)
 
     def __str__(self):
         var = f" ({self.variant_name_snapshot})" if self.variant_name_snapshot else ""
-        return f"{self.quantity}x {self.item_name}{var} (${self.line_total_cents / 100:.2f})"
+        rew = " [FREE REWARD]" if self.is_loyalty_reward else ""
+        return f"{self.quantity}x {self.item_name}{var}{rew} (${self.line_total_cents / 100:.2f})"
 
 
 class ApplicationOrderItemModifier(models.Model):

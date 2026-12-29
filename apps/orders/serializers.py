@@ -25,10 +25,13 @@ class OrderItemSerializer(serializers.ModelSerializer):
     price = serializers.SerializerMethodField()
     numericPrice = serializers.SerializerMethodField()
     unitPrice = serializers.SerializerMethodField()
-    img = serializers.CharField(source="product_img", read_only=True)
+    img = serializers.SerializerMethodField()
     selectedOptions = serializers.SerializerMethodField()
     modifierIds = serializers.SerializerMethodField()
     modifierSnapshots = OrderItemModifierSerializer(source="modifier_snapshots", many=True, read_only=True)
+    isLoyaltyReward = serializers.BooleanField(source="is_loyalty_reward", read_only=True)
+    loyaltyRewardId = serializers.IntegerField(source="loyalty_reward_id", read_only=True)
+    pointsRedeemed = serializers.IntegerField(source="points_redeemed", read_only=True)
     unit_price = serializers.SerializerMethodField()
     line_total = serializers.SerializerMethodField()
 
@@ -51,6 +54,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "modifierIds",
             "modifierSnapshots",
             "modifiers_summary",
+            "isLoyaltyReward",
+            "loyaltyRewardId",
+            "pointsRedeemed",
             "unit_price",
             "line_total",
         ]
@@ -69,6 +75,19 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
     def get_line_total(self, obj):
         return f"${obj.line_total_cents / 100:.2f}"
+
+    def get_img(self, obj):
+        if obj.product_img:
+            return obj.product_img
+        if obj.product:
+            if getattr(obj.product, "image", None):
+                try:
+                    return obj.product.image.url
+                except Exception:
+                    pass
+            if getattr(obj.product, "img", ""):
+                return obj.product.img
+        return ""
 
     def get_modifierIds(self, obj):
         return [
@@ -101,6 +120,8 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     deliveryFee = serializers.FloatField(source="delivery_fee", read_only=True)
     discount = serializers.FloatField(read_only=True)
     total = serializers.FloatField(read_only=True)
+    pointsEarned = serializers.IntegerField(source="points_earned", read_only=True)
+    pointsRedeemed = serializers.IntegerField(source="points_redeemed", read_only=True)
     kot_text = serializers.SerializerMethodField()
 
     class Meta:
@@ -139,6 +160,8 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             "discount_cents",
             "total",
             "total_cents",
+            "pointsEarned",
+            "pointsRedeemed",
             "items",
             "kot_text",
         ]

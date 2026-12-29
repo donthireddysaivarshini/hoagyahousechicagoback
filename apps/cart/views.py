@@ -3,11 +3,13 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from django.conf import settings
+from django.db import transaction
 from django.db.models import F
 from cart.models import Coupon, Cart, CartItem
 from catalog.models import Product, ProductVariant, ModifierOption
 from cart.services.geo import GeoDistanceEngine
 from cart.services.pricing import PricingEngine
+from loyalty.services import LoyaltyError, LoyaltyService
 from orders.models import (
     ApplicationOrder,
     ApplicationOrderItem,
@@ -26,6 +28,7 @@ class CartCalculateView(APIView):
     def post(self, request):
         data = request.data
         items_data = data.get("items", [])
+        reward_redemptions = data.get("rewardRedemptions") or data.get("reward_redemptions") or []
         fulfillment_type = data.get("fulfillmentType") or data.get("fulfillment_type") or "PICKUP"
         delivery_address = data.get("deliveryAddress") or data.get("delivery_address")
         coupon_code = data.get("couponCode") or data.get("coupon_code")
@@ -37,7 +40,10 @@ class CartCalculateView(APIView):
             delivery_address=delivery_address,
             coupon_code=coupon_code,
             tip_amount=tip_amount,
+            user=request.user,
+            reward_redemptions=reward_redemptions,
         )
+        calc.pop("rewardObjects", None)
 
         # If validation errors or delivery out-of-zone exist, reject cleanly
         if calc.get("validationErrors"):
@@ -176,7 +182,8 @@ class CreateCheckoutOrderView(APIView):
     def post(self, request):
         data = request.data
         items_data = data.get("items", [])
-        if not items_data:
+        reward_redemptions = data.get("rewardRedemptions") or data.get("reward_redemptions") or []
+        if not items_data and not reward_redemptions:
             return Response({"error": "Your basket is empty."}, status=status.HTTP_400_BAD_REQUEST)
 
         # Parse customer info (support nested customer dict or top-level fields)
@@ -207,14 +214,17 @@ class CreateCheckoutOrderView(APIView):
             )
         customer_phone = f"+1 ({digits_only[:3]}) {digits_only[3:6]}-{digits_only[6:]}"
 
-        # Calculate and validate cart
+        # Calculate and validate cart + optional loyalty redemptions
         calc = PricingEngine.calculate(
             items_data=items_data,
             fulfillment_type=fulfillment_type,
             delivery_address=delivery_address,
             coupon_code=coupon_code,
             tip_amount=tip_amount,
+            user=request.user,
+            reward_redemptions=reward_redemptions,
         )
+        reward_objects = calc.pop("rewardObjects", [])
 
         if not calc["valid"]:
             errs = calc.get("validationErrors") or []
@@ -245,66 +255,96 @@ class CreateCheckoutOrderView(APIView):
             "grandTotalCents": summary["grandTotalCents"],
         }
 
+        if cents["grandTotalCents"] == 0 and calc["fulfillmentType"] != "PICKUP":
+            return Response(
+                {"error": "Delivery orders require paid items or a delivery fee."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         applied_coupon_code = summary.get("couponCode") or ""
-        order = ApplicationOrder.objects.create(
-            user=request.user if request.user.is_authenticated else None,
-            customer_name=customer_name,
-            customer_email=customer_email,
-            customer_phone=customer_phone,
-            fulfillment_type=calc["fulfillmentType"],
-            delivery_address=formatted_address,
-            delivery_distance_miles=calc["deliveryDistanceMiles"],
-            subtotal_cents=cents["subtotalCents"],
-            tax_cents=cents["taxCents"],
-            delivery_fee_cents=cents["deliveryFeeCents"],
-            discount_cents=cents["discountCents"],
-            coupon_code_snapshot=applied_coupon_code,
-            tip_cents=cents["tipCents"],
-            total_cents=cents["grandTotalCents"],
-            order_notes=order_notes,
-            status="RECEIVED",
-            payment_status="UNPAID",
-        )
-        if applied_coupon_code and cents["discountCents"] > 0:
-            Coupon.objects.filter(code=applied_coupon_code).update(times_used=F("times_used") + 1)
-
-        # Create Order Items & Immutable Modifier Snapshots
-        for item in calc["items"]:
-            mod_names = ", ".join(
-                f"{m['groupName']}: {m['name']}" if m.get("groupName") else m["name"]
-                for m in item["modifiers"]
-            )
-            order_item = ApplicationOrderItem.objects.create(
-                order=order,
-                product_id=item["productId"],
-                item_name=item["name"],
-                variant_id_snapshot=item.get("variantId"),
-                variant_name_snapshot=item.get("variantName", ""),
-                base_price_cents_snapshot=item["basePriceCents"],
-                unit_price_cents=item["unitPriceCents"],
-                quantity=item["quantity"],
-                modifiers_summary=mod_names,
-                line_total_cents=item["lineTotalCents"],
-                product_img=item.get("imageUrl", ""),
-            )
-            for mod in item["modifiers"]:
-                ApplicationOrderItemModifier.objects.create(
-                    order_item=order_item,
-                    modifier_option_id=mod["id"],
-                    group_name_snapshot=mod.get("groupName", ""),
-                    option_name_snapshot=mod["name"],
-                    price_cents_snapshot=mod["priceCents"],
+        try:
+            with transaction.atomic():
+                order = ApplicationOrder.objects.create(
+                    user=request.user if request.user.is_authenticated else None,
+                    customer_name=customer_name,
+                    customer_email=customer_email,
+                    customer_phone=customer_phone,
+                    fulfillment_type=calc["fulfillmentType"],
+                    delivery_address=formatted_address,
+                    delivery_distance_miles=calc["deliveryDistanceMiles"],
+                    subtotal_cents=cents["subtotalCents"],
+                    tax_cents=cents["taxCents"],
+                    delivery_fee_cents=cents["deliveryFeeCents"],
+                    discount_cents=cents["discountCents"],
+                    coupon_code_snapshot=applied_coupon_code,
+                    tip_cents=cents["tipCents"],
+                    total_cents=cents["grandTotalCents"],
+                    order_notes=order_notes,
+                    status="RECEIVED",
+                    payment_status="UNPAID",
                 )
+                if applied_coupon_code and cents["discountCents"] > 0:
+                    Coupon.objects.filter(code=applied_coupon_code).update(times_used=F("times_used") + 1)
 
+                # Create Order Items & Immutable Modifier Snapshots
+                for item in calc["items"]:
+                    mod_names = ", ".join(
+                        f"{m['groupName']}: {m['name']}" if m.get("groupName") else m["name"]
+                        for m in item["modifiers"]
+                    )
+                    order_item = ApplicationOrderItem.objects.create(
+                        order=order,
+                        product_id=item["productId"],
+                        item_name=item["name"],
+                        variant_id_snapshot=item.get("variantId"),
+                        variant_name_snapshot=item.get("variantName", ""),
+                        base_price_cents_snapshot=item["basePriceCents"],
+                        unit_price_cents=item["unitPriceCents"],
+                        quantity=item["quantity"],
+                        modifiers_summary=mod_names,
+                        line_total_cents=item["lineTotalCents"],
+                        product_img=item.get("imageUrl", ""),
+                        is_loyalty_reward=bool(item.get("isLoyaltyReward")),
+                        loyalty_reward_id=item.get("loyaltyRewardId"),
+                        points_redeemed=int(item.get("pointsRedeemed") or 0),
+                    )
+                    for mod in item["modifiers"]:
+                        ApplicationOrderItemModifier.objects.create(
+                            order_item=order_item,
+                            modifier_option_id=mod["id"],
+                            group_name_snapshot=mod.get("groupName", ""),
+                            option_name_snapshot=mod["name"],
+                            price_cents_snapshot=mod["priceCents"],
+                        )
+
+                if reward_objects:
+                    LoyaltyService.deduct_redemptions_for_order(
+                        order=order,
+                        user=request.user,
+                        rewards=reward_objects,
+                    )
+
+                requires_payment = cents["grandTotalCents"] > 0
+                if not requires_payment and order.fulfillment_type == "PICKUP":
+                    order.mark_confirmed()
+                    order.refresh_from_db()
+        except LoyaltyError as exc:
+            err_msg = str(exc.message if hasattr(exc, "message") else exc)
+            return Response({"error": err_msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        from orders.serializers import OrderDetailSerializer
         return Response({
             "orderId": order.id,
             "orderNumber": order.order_number,
             "fulfillmentType": order.fulfillment_type,
             "deliveryDistanceMiles": float(order.delivery_distance_miles),
             "summary": calc["summary"],
+            "loyalty": calc.get("loyalty"),
             "cents": cents,
+            "requiresPayment": requires_payment,
             "status": order.status,
             "paymentStatus": order.payment_status,
+            "order": OrderDetailSerializer(order).data if not requires_payment else None,
         }, status=status.HTTP_201_CREATED)
 
 

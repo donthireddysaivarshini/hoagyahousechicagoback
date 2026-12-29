@@ -2,6 +2,7 @@
 Django settings for Hoagy House Chicago.
 """
 
+import importlib.util
 from pathlib import Path
 import os
 import sys
@@ -58,6 +59,7 @@ INSTALLED_APPS = [
     'orders',
     'payments',
     'content',
+    'loyalty',
 ]
 
 SITE_ID = 1
@@ -65,6 +67,11 @@ SITE_ID = 1
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',  # Must be at the very top for CORS
     'django.middleware.security.SecurityMiddleware',
+    *(
+        ['whitenoise.middleware.WhiteNoiseMiddleware']
+        if importlib.util.find_spec('whitenoise')
+        else []
+    ),
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -294,6 +301,12 @@ JAZZMIN_SETTINGS = {
         "orders.DeliveryOrderProxy": "fas fa-shipping-fast",
         "orders.ApplicationOrderItem": "fas fa-utensils",
         "payments.PaymentAttempt": "fas fa-credit-card",
+        "content.DealCategory": "fas fa-tags",
+        "content.DealItem": "fas fa-percentage",
+        "loyalty.LoyaltySettings": "fas fa-sliders-h",
+        "loyalty.LoyaltyReward": "fas fa-gift",
+        "loyalty.CustomerLoyaltyAccount": "fas fa-award",
+        "loyalty.LoyaltyTransaction": "fas fa-history",
     },
 
     "default_icon_parents": "fas fa-chevron-circle-right",

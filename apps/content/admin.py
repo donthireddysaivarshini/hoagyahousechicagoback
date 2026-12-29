@@ -1,12 +1,15 @@
 from django import forms
 from django.contrib import admin
 from django.utils.html import format_html
+from config.admin_mixins import PaginatedAdminMixin
 from content.models import (
     SiteSettings,
     HomepageHero,
     HomepageAbout,
     HomepageCategoryCard,
     AnnouncementBanner,
+    DealCategory,
+    DealItem,
 )
 
 
@@ -38,6 +41,7 @@ class SiteSettingsAdminForm(forms.ModelForm):
             "sunday_hours",
             "doordash_url",
             "ubereats_url",
+            "login_banner_image",
             "tax_rate_percent",
             "delivery_fee_dollars",
             "local_delivery_radius_miles",
@@ -72,6 +76,7 @@ class SiteSettingsAdmin(admin.ModelAdmin):
         "local_delivery_radius_miles",
         "phone_display",
     )
+    readonly_fields = ("login_banner_preview",)
     fieldsets = (
         ("Tax, Delivery Fee & Radius (Live Checkout)", {
             "fields": (
@@ -80,6 +85,9 @@ class SiteSettingsAdmin(admin.ModelAdmin):
                 "local_delivery_radius_miles",
                 "min_delivery_dollars",
             )
+        }),
+        ("Login & Auth Page Visual", {
+            "fields": ("login_banner_image", "login_banner_preview")
         }),
         ("Store Identity & Contact", {
             "fields": ("brand_name", "tagline", "phone_display", "phone_href", "email", "address_line")
@@ -91,6 +99,15 @@ class SiteSettingsAdmin(admin.ModelAdmin):
             "fields": ("doordash_url", "ubereats_url")
         }),
     )
+
+    def login_banner_preview(self, obj):
+        if obj and obj.login_banner_image:
+            return format_html(
+                '<img src="{}" style="width:160px;height:100px;object-fit:cover;border-radius:8px;" />',
+                obj.login_banner_image.url,
+            )
+        return obj.legacy_login_banner_image if obj else "images/hoagy_house_storefront.webp"
+    login_banner_preview.short_description = "Current Login Image"
 
     def tax_rate_display(self, obj):
         return f"{float(obj.tax_rate_percent or 0):g}%"
@@ -177,3 +194,138 @@ class AnnouncementBannerAdmin(admin.ModelAdmin):
             )
         return "—"
     banner_preview.short_description = "Banner"
+
+
+class DealItemInline(admin.TabularInline):
+    model = DealItem
+    extra = 1
+    fields = ("title", "deal_type", "discount_badge", "coupon", "linked_product", "sort_order", "is_active")
+
+
+@admin.register(DealCategory)
+class DealCategoryAdmin(PaginatedAdminMixin, admin.ModelAdmin):
+    per_page_session_key = "deal_category_admin_per_page"
+    list_display = ("name", "slug", "badge_text", "deals_count_display", "sort_order", "is_active")
+    list_display_links = ("name",)
+    list_editable = ("sort_order", "is_active")
+    search_fields = ("name", "slug", "description")
+    prepopulated_fields = {"slug": ("name",)}
+    inlines = [DealItemInline]
+
+    def deals_count_display(self, obj):
+        return f"{obj.deals.count()} deal(s)"
+    deals_count_display.short_description = "Deals"
+
+
+class DealItemAdminForm(forms.ModelForm):
+    deal_price_dollars = forms.DecimalField(
+        label="Special Deal Price ($)",
+        required=False,
+        min_value=0,
+        decimal_places=2,
+        help_text="Optional special deal/combo price in dollars (e.g. 14.99). Leave blank if percent/coupon deal.",
+    )
+    original_price_dollars = forms.DecimalField(
+        label="Regular Price ($)",
+        required=False,
+        min_value=0,
+        decimal_places=2,
+        help_text="Optional regular price shown crossed out (e.g. 18.99).",
+    )
+
+    class Meta:
+        model = DealItem
+        fields = (
+            "deal_category",
+            "title",
+            "subtitle",
+            "description",
+            "deal_type",
+            "discount_badge",
+            "deal_price_dollars",
+            "original_price_dollars",
+            "coupon",
+            "promo_code_override",
+            "linked_product",
+            "target_category",
+            "image",
+            "legacy_image",
+            "terms_text",
+            "valid_from",
+            "valid_until",
+            "is_featured",
+            "is_active",
+            "sort_order",
+        )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance and self.instance.pk:
+            if self.instance.deal_price_cents is not None:
+                self.fields["deal_price_dollars"].initial = round(self.instance.deal_price_cents / 100.0, 2)
+            if self.instance.original_price_cents is not None:
+                self.fields["original_price_dollars"].initial = round(self.instance.original_price_cents / 100.0, 2)
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        dp = self.cleaned_data.get("deal_price_dollars")
+        op = self.cleaned_data.get("original_price_dollars")
+        instance.deal_price_cents = int(round(float(dp) * 100)) if dp is not None else None
+        instance.original_price_cents = int(round(float(op) * 100)) if op is not None else None
+        if commit:
+            instance.save()
+        return instance
+
+
+@admin.register(DealItem)
+class DealItemAdmin(PaginatedAdminMixin, admin.ModelAdmin):
+    form = DealItemAdminForm
+    per_page_session_key = "deal_item_admin_per_page"
+    list_display = (
+        "deal_preview",
+        "title",
+        "deal_category",
+        "deal_type",
+        "discount_badge",
+        "promo_display",
+        "sort_order",
+        "is_featured",
+        "is_active",
+    )
+    list_display_links = ("deal_preview", "title")
+    list_editable = ("sort_order", "is_featured", "is_active")
+    list_filter = ("deal_category", "deal_type", "is_active", "is_featured")
+    search_fields = ("title", "subtitle", "description", "discount_badge", "promo_code_override")
+    readonly_fields = ("deal_preview",)
+    fieldsets = (
+        ("Deal Sub-Category & Headline", {
+            "fields": ("deal_category", "title", "subtitle", "description", "deal_type", "discount_badge")
+        }),
+        ("Pricing & Promo Code (Auto-Apply at Checkout)", {
+            "fields": ("deal_price_dollars", "original_price_dollars", "coupon", "promo_code_override")
+        }),
+        ("Menu Link & Deal Photo", {
+            "fields": ("linked_product", "target_category", "image", "deal_preview", "legacy_image")
+        }),
+        ("Schedule, Terms & Visibility", {
+            "fields": ("terms_text", "valid_from", "valid_until", "is_featured", "is_active", "sort_order")
+        }),
+    )
+
+    def deal_preview(self, obj):
+        if obj and obj.image:
+            return format_html(
+                '<img src="{}" style="width:60px;height:44px;object-fit:cover;border-radius:6px;" />',
+                obj.image.url,
+            )
+        if obj and obj.linked_product_id and obj.linked_product and obj.linked_product.image:
+            return format_html(
+                '<img src="{}" style="width:60px;height:44px;object-fit:cover;border-radius:6px;" />',
+                obj.linked_product.image.url,
+            )
+        return obj.legacy_image if obj and obj.legacy_image else "—"
+    deal_preview.short_description = "Photo"
+
+    def promo_display(self, obj):
+        return obj.resolved_promo_code or "—"
+    promo_display.short_description = "Promo Code"

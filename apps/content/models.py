@@ -1,4 +1,6 @@
 from django.db import models
+from django.utils import timezone
+from django.utils.text import slugify
 from catalog.models import Category
 from catalog.validators import validate_image_file
 
@@ -42,6 +44,19 @@ class SiteSettings(models.Model):
     min_delivery_subtotal_cents = models.PositiveIntegerField(
         default=1500,
         help_text="Minimum order subtotal in cents for delivery (e.g. 1500 = $15.00)",
+    )
+    login_banner_image = models.ImageField(
+        upload_to="auth/",
+        null=True,
+        blank=True,
+        validators=[validate_image_file],
+        help_text="Image shown on the Sign-In / Sign-Up split banner (JPG/PNG/WEBP, max 5MB)",
+    )
+    legacy_login_banner_image = models.CharField(
+        max_length=255,
+        default="images/hoagy_house_storefront.webp",
+        blank=True,
+        help_text="Fallback path if no custom login image is uploaded",
     )
 
     class Meta:
@@ -210,3 +225,159 @@ class AnnouncementBanner(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class DealCategory(models.Model):
+    """
+    Dynamic sub-categories inside Promotions / Deals
+    (e.g. '10% Offer', 'Combo Offers', 'Family Packs', 'Game Day Specials').
+    Client can create, rename, reorder, or hide any sub-category in Django Admin.
+    """
+    name = models.CharField(max_length=100, help_text="e.g. '10% Offer', 'Combo Offers'")
+    slug = models.SlugField(max_length=120, unique=True, blank=True, db_index=True)
+    badge_text = models.CharField(
+        max_length=40,
+        blank=True,
+        help_text="Optional short pill label (e.g. 'HOT DEALS', 'SAVE 10%')",
+    )
+    description = models.TextField(blank=True, help_text="Optional subtitle shown when this deal tab is selected")
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+        verbose_name = "Deal Sub-Category"
+        verbose_name_plural = "Deal Sub-Categories"
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base = slugify(self.name) or "deal-category"
+            slug = base
+            counter = 1
+            while DealCategory.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+                slug = f"{base}-{counter}"
+                counter += 1
+            self.slug = slug
+        super().save(*args, **kwargs)
+
+
+class DealItem(models.Model):
+    """
+    Individual promotion or combo deal card belonging to a DealCategory.
+    Optionally links to a real Coupon (for auto-applying promo codes) and/or a Menu Product/Category.
+    """
+    DEAL_TYPE_CHOICES = (
+        ("PERCENT_OFF", "Percentage Offer (e.g. 10% Off)"),
+        ("FIXED_OFF", "Fixed Dollar Off (e.g. $5 Off)"),
+        ("COMBO", "Combo Meal Offer"),
+        ("BOGO", "Buy One Get One / Free Add-On"),
+        ("CUSTOM", "Custom Promotion"),
+    )
+
+    deal_category = models.ForeignKey(
+        DealCategory,
+        related_name="deals",
+        on_delete=models.CASCADE,
+        help_text="Sub-category this deal appears under (e.g. 10% Offer, Combo Offers)",
+    )
+    title = models.CharField(max_length=140, help_text="Deal headline, e.g. 'Philly Steak + Fries + Shake Combo'")
+    subtitle = models.CharField(max_length=180, blank=True, help_text="Short sub-headline shown under title")
+    description = models.TextField(blank=True, help_text="Full promotion details or included combo items")
+    deal_type = models.CharField(max_length=20, choices=DEAL_TYPE_CHOICES, default="CUSTOM")
+    discount_badge = models.CharField(
+        max_length=48,
+        blank=True,
+        help_text="Highlighted ribbon badge e.g. '10% OFF', '$14.99 COMBO', 'SAVE $4'",
+    )
+    deal_price_cents = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Optional special deal/combo price in cents (e.g. 1499 = $14.99)",
+    )
+    original_price_cents = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Optional regular price in cents shown crossed out (e.g. 1899 = $18.99)",
+    )
+    coupon = models.ForeignKey(
+        "cart.Coupon",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="deal_items",
+        help_text="Optional live promo coupon to auto-apply when customer clicks this deal",
+    )
+    promo_code_override = models.CharField(
+        max_length=32,
+        blank=True,
+        help_text="Optional display promo code if not linked to a Coupon object above",
+    )
+    linked_product = models.ForeignKey(
+        "catalog.Product",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="deal_items",
+        help_text="Optional Menu item this deal links to (also used as fallback image)",
+    )
+    target_category = models.ForeignKey(
+        Category,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="deal_items",
+        help_text="Optional Menu category opened when customer clicks Order Deal",
+    )
+    image = models.ImageField(
+        upload_to="deals/",
+        null=True,
+        blank=True,
+        validators=[validate_image_file],
+        help_text="Custom deal banner/card photo (JPG/PNG/WEBP, max 5MB)",
+    )
+    legacy_image = models.CharField(max_length=255, blank=True)
+    terms_text = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Short fine print e.g. 'Valid on Pickup & Local Delivery · Min $15 order'",
+    )
+    valid_from = models.DateTimeField(null=True, blank=True, help_text="Optional start date/time")
+    valid_until = models.DateTimeField(null=True, blank=True, help_text="Optional expiration date/time")
+    is_featured = models.BooleanField(default=False, help_text="Highlight with featured styling")
+    is_active = models.BooleanField(default=True, db_index=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-is_featured", "sort_order", "id"]
+        verbose_name = "Promotion / Deal"
+        verbose_name_plural = "Promotions & Deals"
+
+    def __str__(self):
+        badge = f" [{self.discount_badge}]" if self.discount_badge else ""
+        return f"{self.title}{badge}"
+
+    @property
+    def resolved_promo_code(self):
+        if self.coupon_id and self.coupon and self.coupon.is_active:
+            return self.coupon.code
+        return (self.promo_code_override or "").strip().upper()
+
+    def is_currently_valid(self, now=None):
+        if not self.is_active:
+            return False
+        now = now or timezone.now()
+        if self.valid_from and now < self.valid_from:
+            return False
+        if self.valid_until and now > self.valid_until:
+            return False
+        if self.coupon_id and self.coupon:
+            if not self.coupon.is_active:
+                return False
+            if self.coupon.valid_until and now > self.coupon.valid_until:
+                return False
+        return True

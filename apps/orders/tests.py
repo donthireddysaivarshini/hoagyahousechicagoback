@@ -322,3 +322,42 @@ class OrderAPITests(TestCase):
         self.assertEqual(api_res.status_code, status.HTTP_200_OK)
         self.assertEqual(api_res.data[0]["status"], "READY_FOR_PICKUP")
         self.assertEqual(api_res.data[0]["statusLabel"], "Ready for Pickup")
+
+    def test_order_history_by_phone_query_and_smart_lookup(self):
+        formatted_order = ApplicationOrder.objects.create(
+            customer_name="Phone Lookup Guest",
+            customer_email="phoneguest@chicago.com",
+            customer_phone="+1 (773) 891-2416",
+            fulfillment_type="PICKUP",
+            total_cents=1299,
+        )
+
+        # Direct phone query using plain 10 digits matches formatted "+1 (773) 891-2416"
+        res_plain = self.client.get("/api/orders/history/?phone=7738912416")
+        self.assertEqual(res_plain.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_plain.data), 1)
+        self.assertEqual(res_plain.data[0]["orderId"], formatted_order.order_number)
+
+        # Smart lookup query detects phone formatting like "(773) 555-4321"
+        res_smart = self.client.get("/api/orders/history/?lookup=(773)%20555-4321")
+        self.assertEqual(res_smart.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_smart.data), 1)
+        self.assertEqual(res_smart.data[0]["orderId"], self.order.order_number)
+
+        # Short/invalid phone rejects cleanly with 400
+        res_invalid = self.client.get("/api/orders/history/?phone=12345")
+        self.assertEqual(res_invalid.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Guest email lookup also finds orders linked to user account email even if checkout typed another receipt email
+        receipt_diff_order = ApplicationOrder.objects.create(
+            user=self.user,
+            customer_name="Account Owner",
+            customer_email="alternate_receipt@chicago.com",
+            customer_phone="+1 (773) 891-0000",
+            fulfillment_type="PICKUP",
+            total_cents=1599,
+        )
+        res_acct_email = self.client.get(f"/api/orders/history/?email={self.user.email}")
+        self.assertEqual(res_acct_email.status_code, status.HTTP_200_OK)
+        found_ids = {o["orderId"] for o in res_acct_email.data}
+        self.assertIn(receipt_diff_order.order_number, found_ids)
