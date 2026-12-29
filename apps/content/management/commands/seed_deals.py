@@ -137,7 +137,7 @@ class Command(BaseCommand):
                         setattr(obj, fk_field, d[fk_field])
                         changed_fields.append(fk_field)
                 if changed_fields:
-                    obj.save(update_fields=[*changed_fields, "updated_at"])
+                    obj.save(update_fields=changed_fields)
                     updated_links += 1
 
         self.stdout.write(
