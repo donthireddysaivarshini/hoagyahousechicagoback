@@ -1,0 +1,131 @@
+/* ==========================================================================
+   HOAGY HOUSE CHICAGO - DJANGO ADMIN HIGH-CONTRAST THEME POLISH
+   Replaces yellow accent links with crisp white/off-white text on dark cards
+   while preserving accessible contrast on buttons, badges, and forms.
+   ========================================================================== */
+
+/* 1. Content Links, Section Models, Table Headers, Product Names & Breadcrumbs -> Crisp White */
+html[data-bs-theme="dark"] .content-wrapper a:not(.btn):not(.badge):not(.page-link):not(.nav-link):not(.dropdown-item):not(.select2-selection__choice__remove),
+body.theme-darkly .content-wrapper a:not(.btn):not(.badge):not(.page-link):not(.nav-link):not(.dropdown-item):not(.select2-selection__choice__remove),
+#content-main table a:not(.btn):not(.badge),
+#result_list thead th a,
+#result_list tbody th a,
+#result_list tbody td a:not(.btn),
+.breadcrumb-item a,
+.change-list .xfull a,
+a.show-counts,
+.paginator a {
+    color: #ffffff !important;
+}
+
+html[data-bs-theme="dark"] .content-wrapper a:not(.btn):not(.badge):not(.page-link):not(.nav-link):not(.dropdown-item):hover,
+#content-main table a:not(.btn):not(.badge):hover,
+#result_list thead th a:hover,
+#result_list tbody th a:hover,
+#result_list tbody td a:not(.btn):hover,
+.breadcrumb-item a:hover {
+    color: #ffd180 !important;
+    text-decoration: underline;
+}
+
+/* 2. Dashboard Cards & Changelist Table Text Clarity */
+#content-main .card-header,
+#content-main .card-title {
+    color: #ffffff !important;
+    font-weight: 700;
+}
+
+#result_list thead th {
+    color: #f3f4f6 !important;
+    border-bottom-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+#result_list tbody td,
+#result_list tbody th {
+    color: #e5e7eb;
+}
+
+.breadcrumb-item.active {
+    color: #d1d5db !important;
+}
+
+/* 3. Buttons & Pagination Contrast */
+.btn-warning,
+a.btn-warning,
+button.btn-warning,
+input.btn-warning,
+.page-item.active .page-link {
+    background-color: #f39200 !important;
+    border-color: #f39200 !important;
+    color: #111111 !important;
+    font-weight: 700 !important;
+}
+
+.btn-warning:hover,
+a.btn-warning:hover {
+    background-color: #ffaa2b !important;
+    border-color: #ffaa2b !important;
+    color: #111111 !important;
+}
+
+.btn-outline-secondary,
+a.btn-outline-secondary {
+    color: #f3f4f6 !important;
+    border-color: rgba(255, 255, 255, 0.28) !important;
+}
+
+.btn-outline-secondary:hover,
+a.btn-outline-secondary:hover {
+    background-color: rgba(255, 255, 255, 0.12) !important;
+    color: #ffffff !important;
+}
+
+.btn-success,
+.btn-info,
+.btn-danger {
+    color: #ffffff !important;
+    font-weight: 600;
+}
+
+.paginator,
+.pagination .page-item:not(.active) .page-link {
+    color: #f3f4f6 !important;
+    background-color: #2b2b2b !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+.pagination .page-item:not(.active) .page-link:hover {
+    background-color: #3f3f46 !important;
+    color: #ffffff !important;
+}
+
+/* 4. Top Navbar & Sidebar Contrast (AdminLTE 3 + 4 compatible) */
+.app-header .nav-link,
+.app-sidebar .nav-link,
+.main-header .nav-link,
+.main-sidebar .nav-link,
+.brand-link {
+    color: #f9fafb !important;
+}
+
+.app-sidebar .nav-header,
+.main-sidebar .nav-header {
+    color: #9ca3af !important;
+}
+
+/* 5. Forms, Tabs & Help Text */
+.nav-tabs .nav-link {
+    color: #d1d5db !important;
+}
+
+.nav-tabs .nav-link.active {
+    color: #ffffff !important;
+    font-weight: 700;
+    border-bottom: 2px solid #ffffff !important;
+}
+
+.card-body label,
+.form-row label,
+.aligned label {
+    color: #f3f4f6;
+}
